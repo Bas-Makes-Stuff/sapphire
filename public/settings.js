@@ -182,21 +182,20 @@ const PAGES = {
   },
 
   fusion(pane, close) {
-    head(pane, close, 'Fusion', 'Several AIs answer at the same time. One of them checks and merges the answers.');
+    head(pane, close, 'Fusion', 'A quick question goes to one AI, a normal one to three and a hard one to five, each from another company. One of them merges the answers.');
     const ready = S.models.filter((x) => x.ready && x.model !== 'openrouter/free').sort((a, b) => Boolean(b.plan) - Boolean(a.plan) || b.free - a.free || b.rank - a.rank).slice(0, 60);
     // The same AI can come from two services. Then the service is shown too.
     const base = (x) => x.model.split('/').pop().replace(/:free$/, '');
     const label = (x) => (ready.some((y) => y !== x && base(y) === base(x)) ? `${x.name} (${{ kilo: 'Kilo' }[x.provider] || S.providers.find((p) => p.id === x.provider)?.name || x.provider})` : x.name);
     const chosen = new Set((prefs().panel || []).filter((id) => ready.some((x) => x.id === id)));
-    const boxes = h('div.checks', ready.map((x) => { const c = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: () => { if (c.checked && chosen.size >= 12) { c.checked = false; toast('Twelve AIs is the most Fusion can use.'); return; } c.checked ? chosen.add(x.id) : chosen.delete(x.id); savePrefs({ panel: [...chosen] }); } }); return h('label', { title: x.model }, c, h('span', label(x)), x.free ? null : h(`span.tag${x.plan ? '.plan' : ''}`, x.plan ? 'Plan' : 'Paid')); }));
+    const boxes = h('div.checks', ready.map((x) => { const c = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: () => { if (c.checked && chosen.size >= 5) { c.checked = false; toast('Five AIs is the most Fusion can use.'); return; } c.checked ? chosen.add(x.id) : chosen.delete(x.id); savePrefs({ panel: [...chosen] }); } }); return h('label', { title: x.model }, c, h('span', label(x)), x.free ? null : h(`span.tag${x.plan ? '.plan' : ''}`, x.plan ? 'Plan' : 'Paid')); }));
     const judge = h('select.input.short', { 'aria-label': 'Who writes the final answer', onchange: () => savePrefs({ judge: judge.value }) }, h('option', { value: '' }, 'Strongest available'), ready.map((x) => h('option', { value: x.id, selected: prefs().judge === x.id }, label(x))));
     pane.append(
       group(null,
-        opt('How many AIs answer', 'All of mine asks every free model of the services you connected, up to 12. Best three is faster and saves your limits.', seg('crowd', { all: 'All of mine', three: 'Best three' }, 'all')),
         opt('Final answer written by', null, judge),
         opt('Switch when an AI can\'t answer', 'Another free AI takes its place. Never a paid one.', toggle('fallback', true, "Switch when an AI can't answer")),
         opt('Use my plans', 'Let Fusion use the plans you connected.', toggle('plans', true, 'Use my plans'))),
-      h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to twelve yourself, or none to let Sapphire choose.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
+      h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to five yourself, or none to let Sapphire choose.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
   },
 
   look(pane, close) {

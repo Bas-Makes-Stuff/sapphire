@@ -39,7 +39,7 @@ asks for a key at the moment you pick something that needs one. Paid AIs only an
 ## What it can do
 
 - **Chat** with Fusion, or with one AI you pick, at the effort you set.
-- **Fusion** asks every free model of the services you connected, up to 12. **Settings > Fusion** can bring that down to the best three.
+- **Fusion** looks at what your question needs: one AI for a quick question, three for a normal one, up to five for a hard one. Each comes from another company, so one key never pays for everything.
 - **Pictures**: ask for one in a chat, or open **Images** to choose the picture AI and shape. Any language works: a free AI translates the description to English first.
 - **Change a picture**: attach a photo in **Images** and say what should be different.
 - **GitHub**: connect it in **Settings > Connectors** and open a repository as a project. The AIs look things up in its code, issues and pull requests. Save files back as a pull request or straight to the main branch. Nothing changes on GitHub until you press the button.

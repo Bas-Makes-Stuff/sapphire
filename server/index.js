@@ -289,7 +289,7 @@ const PREFS = {
   panel: (v) => Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === 'string' && x.length < 200), judge: (v) => typeof v === 'string' && v.length < 200,
   model: (v) => typeof v === 'string' && v.length < 200, effort: (v) => typeof v === 'string' && v.length < 20,
   updates: (v) => typeof v === 'boolean', orPrivate: (v) => typeof v === 'boolean', orSort: (v) => ['', 'price', 'throughput'].includes(v),
-  crowd: (v) => ['all', 'three'].includes(v), voice: (v) => typeof v === 'string' && v.length < 40,
+  voice: (v) => typeof v === 'string' && v.length < 40,
   imageModel: (v) => typeof v === 'string' && v.length < 200, shape: (v) => ['square', 'wide', 'tall'].includes(v),
   memory: (v) => typeof v === 'boolean', usage: (v) => ['save', 'full'].includes(v),
   open: (v) => ['all', 'off'].includes(v), tone: (v) => ['', 'friendly', 'professional', 'blunt', 'playful', 'teacher'].includes(v),

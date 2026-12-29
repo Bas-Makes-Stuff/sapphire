@@ -287,7 +287,8 @@ test('Fusion asks several AIs, merges, and researches first', async () => {
   const panel = ev.find((e) => e.type === 'panel').data;
   const free = (await c('GET', '/api/models')).json.models.filter((x) => x.ready && x.free);
   assert.ok(free.length >= 5, String(free.length));
-  assert.deepEqual(panel.map((p) => p.id.replace('writer ', '')).sort(), free.map((x) => x.id).sort(), 'every free model of the connected services takes part');
+  const from = panel.map((p) => p.id.replace('writer ', '').split(':')[0]);
+  assert.deepEqual(from.sort(), ['google', 'groq', 'zai'], 'one of each service, also for a hard question');
   assert.equal(seen.length, panel.length, 'and none is asked twice');
   assert.equal(ev.find((e) => e.type === 'sources').data.length, 2);
   assert.match(textOf(ev), /Yes, if the repair/);
@@ -300,7 +301,9 @@ test('Fusion asks several AIs, merges, and researches first', async () => {
   assert.equal(chat.messages.length, 2);
   assert.equal(chat.messages[1].panel.length, panel.length);
 
-  await c('PATCH', '/api/prefs', { crowd: 'three' });
+  seen.length = 0;
+  await ask(c, { text: 'What is the capital of France?' });
+  assert.equal(seen.length, 1, 'a quick question takes one request');
   const three = (await ask(c, { text: 'Worth fixing an old laptop?' })).find((e) => e.type === 'panel').data;
   assert.equal(new Set(three.map((p) => p.id.replace('writer ', '').split(':')[0])).size, 3, 'three different companies');
   assert.equal(three.length, 3);
@@ -316,7 +319,8 @@ test('new models of a connected key join by themselves, and only free ones are u
   assert.deepEqual(mine.filter((x) => !x.free).map((x) => x.name), ['Gemini 5 Ultra']);
   seen.length = 0;
   await ask(c, { text: 'Worth fixing an old laptop?' });
-  assert.ok(seen.some((b) => b.model === 'gemini-5-flash') && !seen.some((b) => b.model === 'gemini-5-ultra'), 'a paid one is never asked without the user');
+  assert.equal(seen.length, 1, 'with only a Gemini key, one Gemini model answers and not all of them');
+  assert.notEqual(seen[0].model, 'gemini-5-ultra', 'a paid one is never asked without the user');
   await c('PATCH', '/api/prefs', { panel: ['google:gemini-5-ultra', 'google:gemini-helium'] });
   await ask(c, { text: 'Worth fixing an old laptop?' });
   assert.ok(seen.some((b) => b.model === 'gemini-5-ultra'), 'unless the user picks it');
@@ -480,8 +484,7 @@ test('Fusion uses connected plans unless that is switched off', async () => {
   for (const p of ['google', 'groq']) await c('PUT', `/api/keys/${p}`, { key: 'test-key-1234' });
   const makers = async () => (await ask(c, { text: 'Which ferns do well in shade?' })).find((e) => e.type === 'panel').data.map((p) => p.id.replace('writer ', '').split(':')[0]).sort();
   const all = await makers();
-  assert.deepEqual([...new Set(all)], ['chatgpt', 'claudeplan', 'google', 'groq']);
-  assert.equal(all.filter((p) => ['chatgpt', 'claudeplan'].includes(p)).length, 2, 'one of each plan');
+  assert.deepEqual(all, ['chatgpt', 'claudeplan', 'google'], 'the best three, one of each');
   await c('PATCH', '/api/prefs', { plans: false });
   assert.ok(!(await makers()).some((p) => ['chatgpt', 'claudeplan'].includes(p)));
 });

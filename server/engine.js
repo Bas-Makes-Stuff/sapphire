@@ -278,44 +278,53 @@ async function research(ctx, helpers) {
   return sources;
 }
 
-// How many AIs of one service Fusion asks at once when it asks everyone. These share one small allowance or plan.
-const SHARE = { kilo: 2, openrouter: 2, chatgpt: 1, claudeplan: 1, ollama: 1 };
-const MOST = 12;
-/** Up to `size` different models, from different companies where possible. `everyone` adds every free model of the user's own services. */
-export function pickPanel(models, prefs, size, vision, everyone = false) {
+const FACT = /^(what('s| is| are| was| does)|who|when|where|how (many|much|old|tall|long|far|big|do you (say|spell))|is|are|does|define|spell|convert|wat (is|zijn|betekent)|wie|wanneer|waar|hoe(veel| oud| lang| groot| ver)|was ist|wer|wann|wo)\b/i;
+const HARD = /\b(compar(e|ison)|versus|vs|pros and cons|trade-?offs?|analy[sz]e|analysis|evaluate|strategy|architecture|in[- ]depth|detailed|debug|refactor|prove|proof|derive|business plan|research|diagnos|legal|contract|invest|vergelijk|voor- en nadelen|analyseer|strategie|uitgebreid|vergleiche|ausführlich)/i;
+/** How much a question needs, worked out here so it costs nothing: 1 AI for a quick one, 3 normally, 5 for a hard one. */
+export function weigh(text, { mode = 'chat', effort } = {}) {
+  const t = text.trim();
+  if (mode === 'build') return 2;
+  const hard = HARD.test(t) || t.length > 900;
+  if (mode === 'chat' && !hard && (smallJob(t) || (t.length <= 90 && FACT.test(t) && !/\b(why|should|best|worth|better|waarom|beste|beter)\b/i.test(t)))) return 1;
+  if (effort === 'low') return 3;
+  return hard || ['high', 'xhigh', 'max'].includes(effort) ? 5 : 3;
+}
+
+// How many AIs of a service with many makers Fusion asks at once. Of every other service it asks one:
+// models from the same maker think alike, and each costs a piece of the same allowance.
+const SHARE = { kilo: 3, openrouter: 2 };
+const MOST = 5;
+/** The best `size` models, each from another company. */
+export function pickPanel(models, prefs, size, vision) {
   const usable = (x) => x && x.ready && !x.waitUntil && (!vision || x.vision);
   const chosen = (prefs.panel || []).map((id) => models.find((x) => x.id === id)).filter(usable).slice(0, MOST);
   // When some of the chosen ones can't answer now, others that can take their place.
   if (chosen.length) size = prefs.fallback === false ? chosen.length : Math.max(chosen.length, Math.min(prefs.panel.length, size));
   const free = freeModels(models, { vision, plans: prefs.plans !== false });
-  const pool = free.filter((x) => x.model !== 'openrouter/free');
   const maker = (x) => (x.model.includes('/') ? x.model.split('/')[0] : x.provider === 'chatgpt' ? 'openai' : x.provider);
   const out = [...chosen];
-  const makers = new Set(chosen.map(maker));
-  const twice = (x) => out.some((y) => baseName(y) === baseName(x)); // the same AI through two services
-  if (everyone && !chosen.length) {
-    const taken = {};
-    for (const x of pool) {
-      if (out.length >= MOST || twice(x) || (taken[x.provider] || 0) >= (SHARE[x.provider] ?? MOST)) continue;
-      taken[x.provider] = (taken[x.provider] || 0) + 1;
-      out.push(x);
-      makers.add(maker(x));
+  const add = (most) => {
+    for (const x of free) {
+      if (out.length >= size || x.model === 'openrouter/free') continue;
+      if (out.filter((y) => y.provider === x.provider).length >= most(x.provider)) continue;
+      if (!out.some((y) => maker(y) === maker(x) || baseName(y) === baseName(x))) out.push(x);
     }
-  }
-  for (const x of pool) if (out.length < size && !twice(x) && !makers.has(maker(x))) { out.push(x); makers.add(maker(x)); }
-  for (const x of pool) if (out.length < size && !twice(x)) out.push(x);
+  };
+  add(() => 1); // first the best of every service, so no single one carries the load
+  add((p) => SHARE[p] ?? 1);
   return out.length ? out : free.slice(0, 1);
 }
 
 const PANEL_MS = 150e3;
+const QUICK_MS = 25e3; // for a chat on Auto
 // Once enough AIs have answered, a slow one gets this much longer (or half the time so far) before Sapphire goes on.
-const LATE_MS = 6e3;
+const LATE_MS = 4e3;
 
 async function askPanel(ctx, panel, system, spares, writer) {
   const began = Date.now();
   const late = new AbortController();
   let answered = 0;
-  const enough = panel.length > 4 ? Math.ceil(panel.length * 0.6) : 2;
+  const enough = writer ? Math.ceil(panel.length / 2) : 2;
   const seat = writer && { id: `writer ${writer.id}`, name: writer.name, state: 'waiting', writer: true };
   ctx.emit('stage', { id: 'panel', label: `Asking ${panel.length + (writer ? 1 : 0)} AIs` });
   ctx.emit('panel', [...panel.map((x) => ({ id: x.id, name: x.name, state: 'working' })), seat].filter(Boolean));
@@ -327,7 +336,7 @@ async function askPanel(ctx, panel, system, spares, writer) {
     let x = first;
     for (;;) {
       try {
-        const text = await runOne(ctx.userId, x, [{ role: 'system', content: ask }, ...ctx.history], { effort: ctx.effort, onCost: (c) => ctx.emit('cost', c), onUse: (u) => ctx.emit('use', u), signal: AbortSignal.any([ctx.signal, late.signal, AbortSignal.timeout(PANEL_MS)]) });
+        const text = await runOne(ctx.userId, x, [{ role: 'system', content: ask }, ...ctx.history], { effort: ctx.effort, onCost: (c) => ctx.emit('cost', c), onUse: (u) => ctx.emit('use', u), signal: AbortSignal.any([ctx.signal, late.signal, AbortSignal.timeout(ctx.effort === 'quick' ? QUICK_MS : PANEL_MS)]) });
         ctx.emit('panelist', { id: first.id, state: 'done', text });
         if (++answered === enough && panel.length > enough) setTimeout(() => late.abort(), Math.max(LATE_MS, (Date.now() - began) / 2)).unref();
         return { x, text };
@@ -447,11 +456,12 @@ async function run(ctx) {
     if (!picked.ready) throw Object.assign(new ProviderError('auth', `Connect ${PROVIDERS[picked.provider].name} to use ${picked.name}.`), { need: picked.provider });
     if (vision && !picked.vision) throw new ProviderError('bad', `${picked.name} can't read images. Pick a model marked with the eye icon.`);
   }
-  const chosen = Boolean(ctx.prefs.panel?.length);
-  const everyone = ctx.mode !== 'build' && ctx.prefs.crowd !== 'three';
   // The guide has the answer to a question about Sapphire, so the web and more opinions add nothing.
   const help = ctx.mode === 'chat' && appQuestion(ctx.history) === 2;
-  let panel = fusion ? pickPanel(models, ctx.prefs, ctx.mode === 'build' ? 2 : 3, vision, everyone) : [];
+  const asked = lastUser(ctx.history).content;
+  const weight = vision ? 3 : weigh(asked, { mode: ctx.mode, effort: ctx.effort });
+  const light = help || weight === 1 || (!vision && ctx.mode !== 'research' && ctx.files.length > 0 && (ctx.mode === 'build' || CHANGE.test(asked)));
+  let panel = fusion ? pickPanel(models, ctx.prefs, Math.max(weight, 2), vision) : [];
   const rest = ctx.prefs.fallback === false && picked ? [] : free;
   if (!picked && !panel.length && !free.length) {
     const resting = models.some((x) => x.ready && x.free);
@@ -466,11 +476,11 @@ async function run(ctx) {
   // requests. Small jobs and changes to an app that is already there take one.
   let writer;
   let alone = false;
-  if ((!full || help) && panel.length > 1) {
+  if ((!full || light) && panel.length > 1) {
     const judge = models.find((x) => x.id === ctx.prefs.judge && x.ready && !x.waitUntil && (!vision || x.vision));
     writer = judge || panel.reduce((a, b) => (b.rank > a.rank ? b : a));
-    alone = !chosen && (ctx.mode === 'build' ? ctx.files.length > 0 : ctx.mode === 'chat' && !vision && (help || smallJob(lastUser(ctx.history).content) || (ctx.files.length > 0 && CHANGE.test(lastUser(ctx.history).content))));
-    panel = alone ? [] : panel.filter((x) => x.id !== writer.id).slice(0, chosen || everyone ? MOST : ctx.mode === 'build' ? 1 : 2);
+    alone = light;
+    panel = alone ? [] : panel.filter((x) => x.id !== writer.id);
   }
   const asks = writer ? panel.length > 0 : panel.length > 1;
   const looks = ctx.web && !help && (ctx.mode === 'research' || full || !smallJob(lastUser(ctx.history).content));
@@ -520,7 +530,7 @@ async function run(ctx) {
       out = await write();
     }
     if (writer && good.length) ctx.emit('panelist', { id: `writer ${writer.id}`, state: 'done' });
-    if (alone && ctx.mode === 'chat') out.notes.push(help ? 'About Sapphire, so one AI' : smallJob(lastUser(ctx.history).content) ? 'Small job, so one AI' : 'A change to a file, so one AI');
+    if (alone && ctx.mode === 'chat') out.notes.push(help ? 'About Sapphire, so one AI' : weight === 1 ? 'Quick question, so one AI' : 'A change to a file, so one AI');
     // Combining went fine, so an AI that had to be swapped on the way is not worth a warning.
     if (fusion && good.length) out.notes = [];
     if (fusion && !alone && !good.length) out.notes = ['Only one AI could answer right now'];

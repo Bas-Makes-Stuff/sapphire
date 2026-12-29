@@ -3,8 +3,10 @@ import { S, prefs, savePrefs, loadModels, refresh, drawShell, runSetup } from '.
 import { colorPicker } from './welcome.js';
 import { connect, web } from './connect.js';
 import { versionRow } from './update.js';
+import { skillList } from './skills.js';
+import { openRepo } from './github.js';
 
-const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], look: ['look', 'Look'], general: ['gear', 'General'] };
+const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], connectors: ['github', 'Connectors'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], skills: ['spark', 'Skills'], look: ['look', 'Look'], general: ['gear', 'General'] };
 
 export function openSettings(tab = 'answers') {
   if (!Object.hasOwn(TABS, tab)) tab = 'answers';
@@ -101,6 +103,11 @@ function memoryList() {
 }
 
 const PAGES = {
+  skills(pane, close) {
+    head(pane, close, 'Skills', 'Instructions you use more than once. Pick one with the star in the message box, or type / there.');
+    pane.append(skillList(), h('p.hint', 'A skill can also choose the AI, effort and Research for you. Take it off and your own choices are back.'));
+  },
+
   memory(pane, close, again) {
     head(pane, close, 'Memory', 'What you tell one AI, all of them know.');
     pane.append(group(null, opt('Use memory', prefs().memory === false ? 'Off. Nothing is learned from your chats or sent along.' : 'Sapphire learns lasting facts from your chats and uses them in new ones.', toggle('memory', true, 'Use memory', again))),
@@ -116,7 +123,7 @@ const PAGES = {
         opt('Lists and headings', null, seg('layout', { less: 'Less', auto: 'Auto', more: 'More' }, 'auto')),
         opt('Language', null, choose('lang', { '': 'Automatic', ...Object.fromEntries(LANGUAGES.map((x) => [x, x])) }, 'Language')),
         opt('Emoji', null, toggle('emoji', false, 'Emoji')),
-        opt('Research', 'Look things up online before answering.', toggle('web', true, 'Research', (v) => { S.web = v; }))),
+        opt('Start with Research on', 'Off: it only looks things up when you switch Research on in the message box.', toggle('research', false, 'Start with Research on', (v) => { S.web = v; }))),
       h('section.group', h('h4', 'About you'), h('p.hint', 'Sent along with your questions, so leave private things out.'),
         mine('job', 'What do you do?', 'For example: student, nurse, web developer', 200),
         mine('about', 'What should Sapphire know about you?', 'Interests, goals, what you already know', 2000, true),
@@ -143,7 +150,7 @@ const PAGES = {
       return row(p, `${p.kind === 'chat' ? `${S.models.filter((x) => x.provider === p.id && x.ready).length} models, key` : 'Key'} ends in ${p.hint}${used(p)}`, off(p, 'The key is removed from this computer.'));
     };
     const add = (p) => row(p, p.note, h('button.btn.small', { type: 'button', 'aria-label': `Connect ${p.name}`, onclick: () => connect(p.id, { then: again }) }, ['chatgpt', 'openrouter'].includes(p.id) ? 'Sign in' : 'Connect'));
-    const all = S.providers.filter((p) => p.plan !== 'open');
+    const all = S.providers.filter((p) => p.plan !== 'open' && p.kind !== 'code');
     const more = (title, f) => { const list = all.filter((p) => !p.connected && f(p)); return list.length ? group(title, list.map(add)) : null; };
 
     const connected = all.filter((p) => p.connected);
@@ -157,9 +164,21 @@ const PAGES = {
       more('Plans you already have', (p) => p.plan === 'plan'),
       more('Free', (p) => p.kind === 'chat' && (p.plan === 'free' || p.plan === 'local')),
       more('Pay per use', (p) => p.kind === 'chat' && p.plan === 'paid'),
-      more('Web search and pictures', (p) => p.kind !== 'chat'),
+      more('Web search and pictures', (p) => ['search', 'image'].includes(p.kind)),
       h('details.why', h('summary', 'Why not Google AI Pro or the GLM Coding Plan?'), h('p.hint', "Their makers don't allow those plans in other apps, and accounts have been blocked for it. Use a key instead.")),
     ].filter(Boolean));
+  },
+
+  connectors(pane, close, again) {
+    head(pane, close, 'Connectors', 'Lets Sapphire work with your other accounts.');
+    const p = S.providers.find((x) => x.id === 'github');
+    pane.append(group(null, h('div.opt', h('div', h('b', p.name), h('small', p.connected ? `Connected as ${p.hint}` : p.note)), h('div.row', p.connected
+      ? [web('https://github.com/settings/personal-access-tokens', 'Change access'), h('button.btn.small', { type: 'button', onclick: async () => { if (!(await ask({ title: 'Disconnect GitHub?', text: 'The token is removed from this computer. To end it for good, delete the token named Sapphire on GitHub too.', ok: 'Disconnect', danger: true }))) return; try { await call('DELETE', 'keys/github'); await loadModels(); again(); } catch (x) { toast(x.message); } } }, 'Disconnect')]
+      : h('button.btn.small.main', { type: 'button', onclick: () => connect('github', { then: again }) }, 'Connect')))),
+    group('What you can do with it', h('div.opt', h('div', h('b', 'Open a repository'), h('small', 'It becomes a project. Ask about its code, issues, pull requests and latest commits.')), p.connected ? h('button.btn.small', { type: 'button', onclick: () => { close(); openRepo(); } }, 'Open one') : null),
+      opt('Save files', 'The GitHub button above a file or app makes a pull request, or saves straight to the main branch.'),
+      opt('Issues and comments', 'Ask for one. You read it first and press the button to send it.')),
+    h('p.hint', 'Reading happens by itself. Nothing on GitHub changes until you press a button for it. Your token is encrypted on this computer and only sent to GitHub. What you ask about a private repository does go to the AIs that answer, with the parts of the code that fit.'));
   },
 
   fusion(pane, close) {

@@ -1,4 +1,6 @@
 // Small, safe Markdown renderer: everything is escaped first, then marked up.
+import { cells, isRule } from './live.js';
+
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const WORDS = new Set(('abstract and as async await break case catch class const continue def default del do elif else enum except export extends false finally fn for from func function global if implements import in include instanceof interface is lambda let match mod mut namespace new nil none not null or package pass private protected public pub raise return self static struct super switch this throw trait true try type typeof undefined unless until use using var void when where while with yield None True False echo param foreach begin end process').split(' '));
@@ -62,12 +64,20 @@ function inline(raw, sources) {
 export const codeBlock = (code, lang) =>
   `<div class="code"><div class="code-top"><span>${esc(lang || 'text')}</span><button type="button" data-copy-code>Copy</button></div><pre><code>${highlight(code, lang)}</code></pre></div>`;
 
-export function markdown(src, sources) {
+/** `blocks` collects the checklists and tables, with their own text and title, so the page can bring them to life. */
+export function markdown(src, sources, blocks) {
   const lines = String(src).replace(/\r/g, '').split('\n');
   const I = (t) => inline(t, sources);
   let i = 0;
-  const isTableRule = (l) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l || '') && (l || '').includes('-');
-  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+  /** Remembers a block that started at line `from`. Its title is a heading or bold line right above it. */
+  const keep = (kind, from) => {
+    let end = i;
+    while (end > from && !lines[end - 1].trim()) end--;
+    let up = from - 1;
+    while (up >= 0 && !lines[up].trim()) up--;
+    const t = /^(?:#{1,6}\s+(.+?)\s*#*|\*\*([^*]+)\*\*:?)\s*$/.exec(lines[up] || '');
+    return ` data-live="${blocks.push({ kind, raw: lines.slice(from, end).join('\n'), title: (t?.[1] || t?.[2] || '').trim() }) - 1}"`;
+  };
   const LI = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 
   function list(indent) {
@@ -95,8 +105,8 @@ export function markdown(src, sources) {
         if (extra) extra += `<p>${I(lines[i].trim())}</p>`; else body += `\n${lines[i].trim()}`;
         i++;
       }
-      const task = /^\[([ xX])\]\s+/.exec(body);
-      html += `<li${task ? ' class="task"' : ''}>${task ? `<span class="box">${task[1] === ' ' ? '' : '✓'}</span>` : ''}${I(task ? body.slice(task[0].length) : body)}${extra}</li>`;
+      const task = /^\[([ xX~])\]\s+/.exec(body);
+      html += `<li${task ? ' class="task"' : ''}>${task ? `<span class="box">${/x/i.test(task[1]) ? '✓' : ''}</span>` : ''}${I(task ? body.slice(task[0].length) : body)}${extra}</li>`;
     }
     return html + (ordered ? '</ol>' : '</ul>');
   }
@@ -123,7 +133,8 @@ export function markdown(src, sources) {
       out += `<blockquote>${markdown(buf.join('\n'), sources)}</blockquote>`;
       continue;
     }
-    if (l.includes('|') && isTableRule(lines[i + 1])) {
+    if (l.includes('|') && isRule(lines[i + 1])) {
+      const from = i;
       const head = cells(l);
       const al = cells(lines[i + 1]).map((c) => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : 'left'));
       i += 2;
@@ -132,12 +143,17 @@ export function markdown(src, sources) {
         const c = cells(lines[i++]);
         rows += `<tr>${head.map((_, k) => `<td style="text-align:${al[k] || 'left'}">${I(c[k] || '')}</td>`).join('')}</tr>`;
       }
-      out += `<div class="table"><table><thead><tr>${head.map((c, k) => `<th style="text-align:${al[k] || 'left'}">${I(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+      out += `<div class="table"${blocks ? keep('table', from) : ''}><table><thead><tr>${head.map((c, k) => `<th style="text-align:${al[k] || 'left'}">${I(c)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
       continue;
     }
-    if (LI.test(l)) { out += list(LI.exec(l)[1].length); continue; }
+    if (LI.test(l)) {
+      const from = i;
+      const html = list(LI.exec(l)[1].length);
+      out += blocks && /^\s*\S+\s+\[[ xX~]\]\s/.test(l) ? `<div class="todo"${keep('list', from)}>${html}</div>` : html;
+      continue;
+    }
     const buf = [];
-    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !(buf.length && LI.test(lines[i])) && !(lines[i].includes('|') && isTableRule(lines[i + 1]))) buf.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !(buf.length && LI.test(lines[i])) && !(lines[i].includes('|') && isRule(lines[i + 1]))) buf.push(lines[i++]);
     if (!buf.length) buf.push(lines[i++]);
     out += `<p>${I(buf.join('\n')).replace(/\n/g, '<br>')}</p>`;
   }

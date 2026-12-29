@@ -3,12 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { PUBLIC_DIR, encrypt } from './config.js';
-import { db, all, get, run, today } from './db.js';
+import { db, all, get, run, today, transaction } from './db.js';
 import { PROVIDERS, offered, openProviders, modelsFor, testKey, forgetList, forSmallJobs, openrouterUsage, openrouterImages } from './providers.js';
 import * as plans from './plans.js';
-import { answer, parseFiles, stripFiles, RULES } from './engine.js';
-import { IMAGE_MODELS, makeImage, listImages, imageFile, deleteImage, findPicture } from './images.js';
-import { pictureWish, takePicture, paint } from './pictures.js';
+import { answer, parseFiles, safePath, stripFiles, smallJob, measure, RULES } from './engine.js';
+import { filesOf, filesByAge, saveFile, removeFile, versionsOf, versionOf, adopt } from './files.js';
+import { historyOf, messagesOf, compact, uncompact, addUse, useOfProject } from './context.js';
+import * as knowledge from './knowledge.js';
+import * as skills from './skills.js';
+import * as github from './github.js';
+import { IMAGE_MODELS, TOOLS, makeImage, listImages, imageFile, deleteImage, addPicture, refsFrom, waysFor } from './images.js';
+import { improve } from './english.js';
+import { isBlock, progress, swap } from '../public/live.js';
+import { pictureWish, changeWish, takePicture, paint } from './pictures.js';
 import { transcribe, voiceService } from './voice.js';
 import { appNow } from './guide.js';
 import { zip } from './zip.js';
@@ -25,6 +32,9 @@ const MIME = {
 const mimeOf = (p) => MIME[p.split('.').pop().toLowerCase()] || 'text/plain; charset=utf-8';
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/** Diagrams and components run in a sandbox of their own: no access to Sapphire, no internet. */
+const viewerCsp = (o) => `sandbox allow-scripts allow-forms allow-modals allow-pointer-lock; default-src 'none'; script-src ${o}/viewer/ ${o}/vendor/ 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors ${o}`;
 
 function send(res, status, body, headers = {}) {
   const isJson = body !== undefined && !Buffer.isBuffer(body) && typeof body !== 'string';
@@ -50,21 +60,21 @@ async function readJson(req, max = 40e6) {
 /* ---------- previews of built apps ----------
    Each preview gets an unguessable address and runs in a sandbox with no access
    to Sapphire's session, chats or keys. */
-const previews = new Map(); // token -> { chatId, userId }
+const previews = new Map(); // token -> { chatId, closed, older: { path, content } }
 
 const SHIM = `<script>(()=>{const mem=()=>{const m=new Map();return{getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}};for(const n of['localStorage','sessionStorage']){try{window[n].length}catch{Object.defineProperty(window,n,{value:mem()})}}const tell=t=>parent.postMessage({sapphirePreview:true,error:String(t).slice(0,600)},'*');addEventListener('error',e=>tell(e.message?e.message+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':''):'Could not load '+(e.target&&(e.target.src||e.target.href)||'a file').split('/').pop()),true);addEventListener('unhandledrejection',e=>tell(e.reason&&e.reason.message||e.reason))})()</script>`;
 
 function servePreview(res, origin, token, rest) {
   const p = previews.get(token);
   const file = decodeURIComponent(rest || 'index.html') || 'index.html';
-  const row = p && get('SELECT content FROM files WHERE chat_id=? AND path=?', p.chatId, file);
+  const row = p?.older?.path === file ? p.older : p && get('SELECT content FROM files WHERE chat_id=? AND path=?', p.chatId, file);
   if (!row) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
   let body = row.content;
   if (/\.html?$/i.test(file)) body = /<head[^>]*>/i.test(body) ? body.replace(/<head[^>]*>/i, (t) => t + SHIM) : /<!doctype[^>]*>/i.test(body) ? body.replace(/<!doctype[^>]*>/i, (t) => t + SHIM) : SHIM + body;
   const own = `${origin}/preview/${token}/`;
   send(res, 200, body, {
     'Content-Type': mimeOf(file), 'Access-Control-Allow-Origin': '*',
-    'Content-Security-Policy': `sandbox allow-scripts allow-forms allow-modals allow-pointer-lock; default-src ${own} https: data: blob: 'unsafe-inline' 'unsafe-eval'`,
+    'Content-Security-Policy': `sandbox allow-scripts allow-forms allow-modals allow-pointer-lock; default-src ${own}${p.closed ? '' : ' https:'} data: blob: 'unsafe-inline' 'unsafe-eval'`,
   });
 }
 
@@ -98,14 +108,27 @@ function projectFor(chat, most) {
   }
   return { name: p.name, instructions: p.instructions, memory: memory.join('\n\n') };
 }
-const filesOf = (chatId) => all('SELECT path, content FROM files WHERE chat_id=? ORDER BY path', chatId);
-const messagesOf = (chatId) => all('SELECT * FROM messages WHERE chat_id=? ORDER BY id', chatId).map((x) => ({ id: x.id, role: x.role, content: x.content, created: x.created, ...JSON.parse(x.meta) }));
 const titleFrom = (t) => { const s = t.replace(/\s+/g, ' ').trim(); return (s.length > 52 ? `${s.slice(0, 52).replace(/\s\S*$/, '')}…` : s) || 'New chat'; };
 const okImages = (list) => (Array.isArray(list) ? list : []).slice(0, 4).filter((u) => typeof u === 'string' && u.length < 9e6 && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(u));
 
-function transaction(fn) {
-  db.exec('BEGIN');
-  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+/** What goes along with a question in this chat: the messages that fit, the summary of the rest, files, memories, the project and what it knows. */
+function bagFor(user, chat, prefs, skill) {
+  const full = prefs.usage === 'full';
+  const messages = messagesOf(chat.id);
+  const past = historyOf(chat, messages, full);
+  const mine = past.history.filter((x) => x.role === 'user').map((x) => x.content);
+  const now = mine.at(-1) || '';
+  // A short follow-up says little by itself, so look with the question before it too.
+  const look = now.length < 60 && mine.length > 1 ? `${now}\n${mine.at(-2).slice(0, 300)}` : now;
+  const names = chat.project_id ? knowledge.names(chat.project_id) : [];
+  return {
+    messages, past, ctx: {
+      mode: chat.mode, prefs, name: user.name, history: past.history, summary: chat.summary, skill, project: projectFor(chat, full ? 6000 : 2500), sources: [],
+      files: chat.mode === 'build' ? filesOf(chat.id) : filesByAge(chat.id),
+      memories: prefs.memory !== false && !chat.temporary ? memory.list(user.id) : [],
+      knowledge: names.length ? { names, passages: now && !smallJob(now) ? knowledge.find(chat.project_id, look, full ? 16000 : 6000) : [] } : null,
+    },
+  };
 }
 
 /** The services as the page and the AIs see them: what they are and whether they are connected, never a key. */
@@ -127,6 +150,7 @@ async function streamAnswer(user, body, res) {
   const prefs = JSON.parse(user.prefs || '{}');
   const text = String(body.text || '').trim();
   const images = okImages(body.images);
+  let skill = body.skill ? skills.one(user, body.skill) : null;
   let chat = body.chatId ? chatOf(user, body.chatId) : null;
   const mode = chat ? chat.mode : MODES.includes(body.mode) ? body.mode : 'chat';
   if (!body.redo && !text && !images.length) throw new HttpError(400, 'Type a message first.');
@@ -144,14 +168,16 @@ async function streamAnswer(user, body, res) {
       const r = run('INSERT INTO chats(user_id,title,mode,created,updated,project_id,temporary) VALUES(?,?,?,?,?,?,?)', user.id, titleFrom(text || 'Picture'), mode, now, now, project, temporary ? 1 : 0);
       chat = chatOf(user, r.lastInsertRowid);
     }
-    run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || 'Look at this picture.', JSON.stringify(images.length ? { images } : {}), now);
+    run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || 'Look at this picture.', JSON.stringify({ ...(images.length ? { images } : {}), ...(skill ? { skill: { id: skill.id, name: skill.name } } : {}) }), now);
   }
+  if (body.redo) skill = skills.one(user, messagesOf(chat.id).findLast((x) => x.role === 'user').skill?.id);
 
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   const stop = new AbortController();
   res.on('close', () => stop.abort());
-  const saved = { text: '', think: '', panel: [], sources: [], model: null, stage: null, cost: 0 };
+  const saved = { text: '', think: '', panel: [], sources: [], model: null, stage: null, cost: 0, in: 0, out: 0 };
   const emit = (type, data) => {
+    if (type === 'use') { saved.in += data.in; saved.out += data.out; return; }
     if (type === 'text') saved.text += data;
     else if (type === 'think') saved.think += data;
     else if (type === 'sources') saved.sources = data;
@@ -168,45 +194,53 @@ async function streamAnswer(user, body, res) {
   const remembers = prefs.memory !== false && !chat.temporary;
   if (remembers) await settled(2500);
 
-  // Long chats: send the most recent part. The less text, the longer every limit and plan lasts.
-  const full = prefs.usage === 'full';
-  let budget = full ? 60000 : mode === 'build' ? 24000 : 14000;
-  const history = [];
-  for (const x of messagesOf(chat.id).reverse()) {
-    const content = `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
-    if (!content.trim()) continue;
-    if (history.length && (budget -= content.length) < 0) break;
-    history.unshift({ role: x.role, content, ...(x.images && history.length < 4 ? { images: x.images } : {}) });
+  // A project that belongs to a repository gets its newest code first.
+  const project = chat.project_id ? projectOf(user, chat.project_id) : null;
+  if (project?.repo) {
+    const stage = (label, done) => emit('stage', { id: 'github', label, done });
+    try { if (await github.refresh(user.id, project, { signal: stop.signal, onRead: () => stage(`Reading the newest code of ${project.repo}`) })) stage(`Read the newest code of ${project.repo}`, true); } catch { stage('', true); /* then the copy from last time will do */ }
   }
-  while (history[0]?.role === 'assistant') history.shift();
+  const { messages, past, ctx } = bagFor(user, chat, prefs, skill);
+  const { history } = past;
+  if (project?.repo && text && mode !== 'research') ctx.github = await github.forQuestion(user.id, project, text, ctx.knowledge?.passages || [], { full: prefs.usage === 'full', signal: stop.signal }).catch(() => null);
 
   const started = Date.now();
   const asked = history.findLast((x) => x.role === 'user');
-  const problem = messagesOf(chat.id).findLast((x) => x.role === 'assistant')?.error;
+  const problem = messages.findLast((x) => x.role === 'assistant')?.error;
   const model = String(body.model || 'fusion');
   let pictures;
-  const makePicture = async (wish, paid) => {
-    const out = await paint({ userId: user.id, prefs, wish, asked: asked.content, paid, temporary: Boolean(chat.temporary), emit, signal: stop.signal });
+  let need;
+  // What a change starts from: the photo that came with the message, or the last picture in the chat.
+  const canEdit = mode === 'chat' && (await waysFor(user.id, prefs.imageModel, { edit: true })).length > 0;
+  const lastPicture = messages.findLast((x) => x.pictures?.length || x.images?.length);
+  const startFrom = () => (asked?.images?.length ? asked.images : lastPicture?.pictures ? [lastPicture.pictures[0].id] : lastPicture?.images || []);
+  const makePicture = async (wish, { paid = true, edit = false } = {}) => {
+    let refs = [];
+    try { if (edit) refs = refsFrom(user.id, startFrom()); } catch { /* that picture was deleted, so it is made from the description */ }
+    const out = await paint({ userId: user.id, prefs, wish, asked: asked.content, paid, temporary: Boolean(chat.temporary), emit, signal: stop.signal, refs, mustEdit: refs.length > 0 && !(asked?.images?.length ? null : lastPicture?.pictures) });
     pictures = [out.picture];
+    need = out.need;
     emit('model', { id: 'picture', name: out.picture.model });
     return out.notes;
   };
   // A clear request for a picture goes straight to the picture AI, with the user's own words.
-  const wish = mode === 'chat' && !asked?.images?.length ? pictureWish(asked?.content) : null;
+  const fresh = mode === 'chat' && !asked?.images?.length ? pictureWish(asked?.content) : null;
+  const changing = mode === 'chat' && !fresh && canEdit && (asked?.images?.length || messages.at(-2)?.pictures) ? changeWish(asked?.content, Boolean(asked?.images?.length)) : null;
+  const wish = fresh || changing;
   let notes = [];
   let error;
-  let need;
   try {
     const known = wish || await modelsFor(user.id);
-    const out = wish ? { notes: await makePicture(wish, true) } : await answer({
-      userId: user.id, mode, model, appNow: () => appNow({ version: updates.VERSION, platform: process.platform, prefs, providers: providersFor(user, known), models: known.filter((x) => !x.tiny), mode, model, picture: IMAGE_MODELS.find((x) => x.id === prefs.imageModel)?.name, problem }), effort: body.effort, web: mode === 'research' || Boolean(body.web),
-      prefs, name: user.name, project: projectFor(chat, full ? 6000 : 2500), memories: remembers ? memory.list(user.id) : [], history, files: mode === 'build' ? filesOf(chat.id) : [], signal: stop.signal, emit,
+    const out = wish ? { notes: await makePicture(wish, { edit: Boolean(changing) }) } : await answer({
+      ...ctx, canEdit, userId: user.id, model, appNow: () => appNow({ version: updates.VERSION, platform: process.platform, prefs, providers: providersFor(user, known), models: known.filter((x) => !x.tiny), mode, model, picture: IMAGE_MODELS.find((x) => x.id === prefs.imageModel)?.name, problem }), effort: body.effort, web: mode === 'research' || Boolean(body.web),
+      signal: stop.signal, emit,
     });
     notes = out.notes;
+    if (past.dropped && !wish) notes = [...notes, `${past.dropped} older ${past.dropped === 1 ? 'message' : 'messages'} did not fit`];
     const later = mode === 'chat' && !wish && takePicture(saved.text);
     if (later) {
       saved.text = later.text;
-      notes = [...notes, ...await makePicture(later.wish, false)];
+      notes = [...notes, ...await makePicture(later.wish, { edit: later.edit, paid: !saved.sources.length && !ctx.github })];
     }
   } catch (e) {
     if (!stop.signal.aborted) {
@@ -217,16 +251,20 @@ async function streamAnswer(user, body, res) {
   }
   // The chat may have been deleted while the answer was being written.
   if (stop.signal.aborted) saved.text = takePicture(saved.text)?.text ?? saved.text;
+  addUse(chat.id, saved);
   if (get('SELECT id FROM chats WHERE id=?', chat.id) && (saved.text || !stop.signal.aborted)) {
-    const { files, deletes } = mode === 'build' ? parseFiles(saved.text) : { files: [], deletes: [] };
+    if (mode !== 'build' && !stop.signal.aborted) saved.text = adopt(saved.text, ctx.files);
+    saved.text = progress(saved.text); // ticks the steps the AI finished
+    const { files, deletes } = parseFiles(saved.text);
     const meta = {
       model: saved.model?.name, think: saved.think || undefined, sources: saved.sources.length ? saved.sources : undefined,
       panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, error, need, pictures,
       stopped: stop.signal.aborted || undefined, ms: Date.now() - started, files: files.length ? files.map((f) => f.path) : undefined,
+      tokens: saved.in ? { in: saved.in, out: saved.out } : undefined, passages: !wish && ctx.knowledge?.passages.length ? ctx.knowledge.passages.map(({ id, file, place }) => ({ id, file, place })) : undefined,
     };
     const id = transaction(() => {
-      for (const f of files) run('INSERT OR REPLACE INTO files VALUES(?,?,?,?)', chat.id, f.path, f.content, Date.now());
-      for (const p of deletes) run('DELETE FROM files WHERE chat_id=? AND path=?', chat.id, p);
+      if (files.length) meta.versions = Object.fromEntries(files.map((f) => [f.path, saveFile(chat.id, f.path, f.content, saved.model?.name || 'AI')]));
+      for (const p of deletes) removeFile(chat.id, p, saved.model?.name || 'AI');
       run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat.id);
       return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify(meta), Date.now()).lastInsertRowid);
     });
@@ -247,7 +285,7 @@ const PREFS = {
   color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/.test(v),
   size: (v) => ['small', 'normal', 'large'].includes(v), width: (v) => ['normal', 'wide'].includes(v), glow: (v) => typeof v === 'boolean',
   style: (v) => ['direct', 'balanced', 'detailed'].includes(v), instructions: (v) => typeof v === 'string' && v.length <= 4000,
-  web: (v) => typeof v === 'boolean', fallback: (v) => typeof v === 'boolean', startMode: (v) => ['chat', 'research', 'build', 'images'].includes(v),
+  research: (v) => typeof v === 'boolean', recent: (v) => Array.isArray(v) && v.length <= 6 && v.every((x) => typeof x === 'string' && x.length < 200), fallback: (v) => typeof v === 'boolean', startMode: (v) => ['chat', 'research', 'build', 'images'].includes(v),
   panel: (v) => Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === 'string' && x.length < 200), judge: (v) => typeof v === 'string' && v.length < 200,
   model: (v) => typeof v === 'string' && v.length < 200, effort: (v) => typeof v === 'string' && v.length < 20,
   updates: (v) => typeof v === 'boolean', orPrivate: (v) => typeof v === 'boolean', orSort: (v) => ['', 'price', 'throughput'].includes(v),
@@ -285,7 +323,7 @@ let painting = ''; // how far the picture for the Images page is
 
 async function api(req, res, url, origin) {
   const parts = url.pathname.split('/').slice(2);
-  const [a, b, c] = parts;
+  const [a, b, c, d] = parts;
   const M = req.method;
   const route = `${M} ${a}${b ? `/${b}` : ''}`;
   const json = () => readJson(req);
@@ -315,8 +353,8 @@ async function api(req, res, url, origin) {
     const models = (await modelsFor(user.id)).filter((x) => !x.tiny);
     const providers = providersFor(user, models);
     const has = (id) => providers.find((p) => p.id === id)?.connected;
-    const pictures = [...IMAGE_MODELS, ...(has('openrouter') ? await openrouterImages() : [{ id: 'openrouter:more', name: 'More through OpenRouter', provider: 'openrouter', note: 'Gemini, GPT Image, FLUX and others, with credit' }])];
-    return send(res, 200, { models, providers, voice: voiceService(user.id), images: pictures.map(({ id, name, provider, free, note, volunteers }) => ({ id, name, provider, free, note, volunteers, ready: !provider || Boolean(has(provider)) })) });
+    const pictures = [...IMAGE_MODELS, ...(has('openrouter') ? await openrouterImages() : [{ id: 'openrouter:more', name: 'More through OpenRouter', provider: 'openrouter', note: 'Nano Banana, GPT Image, FLUX and others, with credit' }])];
+    return send(res, 200, { models, providers, voice: voiceService(user.id), images: pictures.map(({ id, name, provider, free, note, volunteers, edits }) => ({ id, name, provider, free, note, volunteers, edits, ready: !provider || Boolean(has(provider)) })) });
   }
   if (route === 'GET openrouter') return send(res, 200, await openrouterUsage(user.id).catch(() => ({})));
   if (a === 'keys' && b && Object.hasOwn(PROVIDERS, b) && b !== 'ollama' && PROVIDERS[b].plan !== 'open') {
@@ -324,8 +362,9 @@ async function api(req, res, url, origin) {
       const key = String((await json()).key || '').trim();
       if (b === 'cloudflare' && !/^[0-9a-f]{32}:.{20,}$/.test(key)) throw new HttpError(400, "That doesn't look like a Cloudflare account ID and token.");
       if (key.length < 8 || key.length > 500 || /\s/.test(key) || !/^[\x21-\x7e]+$/.test(key)) throw new HttpError(400, "That doesn't look like an API key.");
-      try { await testKey(b, key); } catch (e) { throw new HttpError(400, e instanceof ProviderError ? e.message : 'The key could not be checked. Try again.'); }
-      run('INSERT OR REPLACE INTO keys VALUES(?,?,?,?)', user.id, b, encrypt(key, `${user.id}:${b}`), key.slice(-4));
+      let hint = key.slice(-4);
+      try { if (b === 'github') hint = await github.whoIs(key); else await testKey(b, key); } catch (e) { throw new HttpError(400, b === 'github' && e.need ? "GitHub doesn't accept this token. Copy it again." : e instanceof ProviderError || e instanceof HttpError ? e.message : 'The key could not be checked. Try again.'); }
+      run('INSERT OR REPLACE INTO keys VALUES(?,?,?,?)', user.id, b, encrypt(key, `${user.id}:${b}`), hint);
       forgetList(user.id, b);
       return send(res, 200, {});
     }
@@ -377,8 +416,36 @@ async function api(req, res, url, origin) {
     if (M === 'DELETE' && b) { memory.remove(user.id, id); return send(res, 200, {}); }
     if (M === 'DELETE') return send(res, 200, { removed: memory.clear(user.id) });
   }
+  if (a === 'skills') {
+    if (M === 'GET' && !b) return send(res, 200, skills.list(user));
+    if (M === 'POST' && !b) return send(res, 200, skills.save(user, null, await json(), projectOf));
+    if (M === 'PATCH' && b) return send(res, 200, skills.save(user, b, await json(), projectOf));
+    if (M === 'DELETE' && b) { skills.remove(user, b); return send(res, 200, {}); }
+  }
+  if (a === 'projects' && b && c) {
+    const p = projectOf(user, b);
+    if (c === 'use' && M === 'GET') return send(res, 200, useOfProject(p.id));
+    if (c === 'passages' && M === 'GET') return send(res, 200, knowledge.passage(p.id, d));
+    if (c === 'knowledge') {
+      if (M === 'GET') return send(res, 200, d ? knowledge.one(p.id, d) : knowledge.list(p.id));
+      if (M === 'DELETE' && d) { if (knowledge.one(p.id, d).name === p.repo) run("UPDATE projects SET repo='', repo_sha='' WHERE id=?", p.id); knowledge.remove(p.id, d); return send(res, 200, {}); }
+      if (M === 'POST' || (M === 'PATCH' && d)) {
+        const body = await readJson(req, 80e6);
+        const old = d ? knowledge.one(p.id, d) : null;
+        if (body.repo) {
+          const stop = new AbortController();
+          res.on('close', () => stop.abort());
+          const mine = get("SELECT 1 FROM keys WHERE user_id=? AND provider='github'", user.id);
+          if (mine && !p.repo) return send(res, 200, await github.open(user.id, body.repo, p.id, stop.signal));
+          return send(res, 200, knowledge.add(p.id, mine ? await github.read(user.id, body.repo, stop.signal) : await knowledge.fromGithub(body.repo, stop.signal)));
+        }
+        const kind = old ? old.kind : ['pdf', 'file', 'folder', 'note'].includes(body.kind) ? body.kind : 'file';
+        return send(res, 200, knowledge.add(p.id, { name: body.name, kind, files: body.files }, old?.id));
+      }
+    }
+  }
   if (a === 'projects') {
-    if (M === 'GET' && !b) return send(res, 200, all('SELECT id, name, instructions, remember FROM projects WHERE user_id=? ORDER BY name COLLATE NOCASE', user.id).map((p) => ({ ...p, remember: Boolean(p.remember) })));
+    if (M === 'GET' && !b) return send(res, 200, all('SELECT id, name, instructions, remember, repo FROM projects WHERE user_id=? ORDER BY name COLLATE NOCASE', user.id).map((p) => ({ ...p, remember: Boolean(p.remember) })));
     const p = b ? projectOf(user, b) : null;
     if (M === 'POST' && !p) return send(res, 200, { id: Number(run('INSERT INTO projects(user_id,name,created) VALUES(?,?,?)', user.id, cleanName((await json()).name), Date.now()).lastInsertRowid) });
     if (M === 'PATCH' && p) {
@@ -390,21 +457,70 @@ async function api(req, res, url, origin) {
     }
     if (M === 'DELETE' && p) { run('DELETE FROM projects WHERE id=?', p.id); return send(res, 200, {}); }
   }
+  if (route === 'GET github/repos') return send(res, 200, await github.repos(user.id));
+  if (route === 'POST github/open') return send(res, 200, await github.open(user.id, (await json()).repo));
   if (a === 'chats' && b) {
     const chat = chatOf(user, b);
+    if (c === 'github') {
+      const files = filesOf(chat.id).map(({ path: p, content }) => ({ path: p, content }));
+      if (M === 'GET') return send(res, 200, await github.compare(user.id, url.searchParams.get('repo'), files));
+      if (M === 'POST') {
+        const body = await json();
+        const { repo } = body;
+        const out = d === 'issue' ? await github.issue(user.id, body) : d === 'comment' ? await github.comment(user.id, body)
+          : await github.save(user.id, { ...body, files: files.filter((f) => Array.isArray(body.paths) && body.paths.includes(f.path)) });
+        run('UPDATE chats SET repo=? WHERE id=?', String(repo), chat.id);
+        // The card in the answer remembers that it was sent.
+        const m = ['issue', 'comment'].includes(d) && get('SELECT id, meta FROM messages WHERE id=? AND chat_id=?', Number(body.message), chat.id);
+        if (m) { const meta = JSON.parse(m.meta); run('UPDATE messages SET meta=? WHERE id=?', JSON.stringify({ ...meta, sent: { ...meta.sent, [Number(body.n) || 0]: out } }), m.id); }
+        return send(res, 200, out);
+      }
+    }
     if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id), files: filesOf(chat.id) });
     if (M === 'GET' && c === 'zip') {
       const name = chat.title.replace(/[^\w -]+/g, '').trim() || 'project';
       return send(res, 200, zip(filesOf(chat.id)), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"` });
     }
     if (M === 'POST' && c === 'preview') {
-      await json();
+      const { path: file, version } = await json();
       if (previews.size > 200) previews.clear();
       const token = crypto.randomBytes(18).toString('base64url');
       for (const [t, p] of previews) if (p.chatId === chat.id) previews.delete(t);
-      previews.set(token, { chatId: chat.id });
-      return send(res, 200, { url: `/preview/${token}/index.html` });
+      const older = version ? versionOf(chat.id, String(file), Number(version)) : undefined;
+      previews.set(token, { chatId: chat.id, closed: chat.mode !== 'build', older: older == null ? undefined : { path: String(file), content: older } });
+      return send(res, 200, { url: `/preview/${token}/${encodeURI(file || 'index.html')}` });
     }
+    if (M === 'PATCH' && c === 'messages') {
+      const { from, to, nth } = await json();
+      const m = get("SELECT id, content FROM messages WHERE id=? AND chat_id=? AND role='assistant'", Number(d), chat.id);
+      if (!m) throw new HttpError(404, 'That answer is gone.');
+      const next = isBlock(from) && isBlock(to) ? swap(m.content, from, to, Number(nth) || 0) : null;
+      if (next === null) throw new HttpError(409, 'That was changed in the meantime.');
+      run('UPDATE messages SET content=? WHERE id=?', next, m.id);
+      return send(res, 200, {});
+    }
+    if (M === 'GET' && c === 'versions') return send(res, 200, versionsOf(chat.id, url.searchParams.get('path') || ''));
+    if (M === 'PUT' && c === 'files') {
+      const { path: name, content } = await json();
+      const file = safePath(name);
+      if (!file || typeof content !== 'string') throw new HttpError(400, 'That file name does not work.');
+      if (content.length > 2e6) throw new HttpError(413, 'That is too long.');
+      return send(res, 200, { path: file, n: saveFile(chat.id, file, content, 'you') });
+    }
+    if (M === 'GET' && c === 'context') {
+      const { past, ctx } = bagFor(user, chat, JSON.parse(user.prefs || '{}'), null);
+      return send(res, 200, {
+        parts: ctx.history.length ? measure(ctx) : null, size: past.size, room: past.room, dropped: past.dropped, can: past.can, summary: chat.summary, summary_to: chat.summary_to,
+        sent: chat.tokens_in, got: chat.tokens_out, cost: chat.cost, project: chat.project_id ? useOfProject(chat.project_id) : null,
+      });
+    }
+    if (M === 'POST' && c === 'compact') {
+      const { model } = await json();
+      const stop = new AbortController();
+      res.on('close', () => stop.abort());
+      return send(res, 200, await compact({ user, prefs: JSON.parse(user.prefs || '{}'), chat, messages: messagesOf(chat.id), model: String(model || 'fusion'), signal: stop.signal }));
+    }
+    if (M === 'DELETE' && c === 'compact') { uncompact(chat.id); return send(res, 200, {}); }
     if (M === 'PATCH') {
       const p = await json();
       if (typeof p.title === 'string' && p.title.trim()) run('UPDATE chats SET title=? WHERE id=?', p.title.trim().slice(0, 120), chat.id);
@@ -432,12 +548,23 @@ async function api(req, res, url, origin) {
   }
   if (route === 'GET images/progress') return send(res, 200, { text: painting });
   if (route === 'GET images') return send(res, 200, listImages(user.id));
+  if (route === 'POST images/add') { const { data, prompt } = await json(); return send(res, 200, addPicture(user.id, data, prompt)); }
+  if (route === 'POST images/improve') {
+    const text = String((await json()).text || '').trim().slice(0, 1500);
+    if (!text) throw new HttpError(400, 'Describe the picture first.');
+    const stop = new AbortController();
+    res.on('close', () => stop.abort());
+    const better = await improve(user.id, text, stop.signal);
+    if (!better) throw new HttpError(503, 'No free AI can do that right now. Try again shortly.');
+    return send(res, 200, { text: better });
+  }
   if (route === 'POST images') {
     const body = await json();
+    const refs = refsFrom(user.id, (Array.isArray(body.refs) ? body.refs : []).flatMap((r) => (Number.isSafeInteger(r) ? [r] : okImages([r]))));
     const stop = new AbortController();
     res.on('close', () => stop.abort());
     painting = '';
-    return send(res, 200, await makeImage(user.id, body, stop.signal, { progress: (t) => { painting = t; } }));
+    return send(res, 200, await makeImage(user.id, body, stop.signal, { refs, progress: (t) => { painting = t; } }));
   }
   if (a === 'images' && b && M === 'GET' && c === 'file') {
     const f = imageFile(user.id, Number(b));
@@ -479,18 +606,19 @@ async function handle(req, res) {
   if (req.method !== 'GET') throw new HttpError(405, 'Not allowed.');
   const file = path.join(PUBLIC_DIR, p === '/' ? 'index.html' : decodeURIComponent(p));
   if (!file.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
-  send(res, 200, fs.readFileSync(file), { 'Content-Type': mimeOf(file), 'Content-Security-Policy': CSP, 'Cache-Control': 'no-cache' });
+  send(res, 200, fs.readFileSync(file), { 'Content-Type': mimeOf(file), 'Content-Security-Policy': p.startsWith('/viewer/') ? viewerCsp(origin) : CSP, 'Cache-Control': 'no-cache' });
 }
 
 /** Starts the app's private server on this computer only. `open` is the address that lets the app's window in.
     The installed app passes `install`, which turns on updates. */
-export function start(port = 0, { install } = {}) {
+export function start(port = 0, { install, shrink } = {}) {
+  TOOLS.shrink = shrink || null;
   if (install) updates.startUpdates({ install, auto: () => JSON.parse(theUser()?.prefs || '{}').updates !== false });
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       if (res.headersSent) return res.end();
       if (!e.status && !res.destroyed) console.error(e); // stopped by the user is no error
-      send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong. Try again.' });
+      send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong. Try again.', need: e.need });
     });
   });
   server.requestTimeout = 0;

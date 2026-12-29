@@ -1,4 +1,8 @@
 const PATHS = {
+  left: 'm14 7-5 5 5 5', chev: 'm10 7 5 5-5 5', table: 'M4 5h16v14H4zM4 10h16M4 14.500h16M10 10v9', list: 'M10 6.500h10M10 12h10M10 17.500h10M4 6.500l1 1 2-2M4 12l1 1 2-2M4 17.500l1 1 2-2',
+  github: 'M9.500 20v-3.200c-3 .8-3.900-1.300-4.500-2M14.500 20v-3.600c0-1-.3-1.600-.8-2 2.800-.3 5.300-1.300 5.300-5.200 0-1.200-.4-2.200-1.100-3 .1-.4.500-1.600-.1-2.700 0 0-1-.2-3.100 1.200a10.500 10.500 0 0 0-5.400 0C7.200 3.300 6.200 3.500 6.200 3.500c-.6 1.100-.2 2.300-.1 2.700-.7.8-1.100 1.800-1.100 3 0 3.900 2.500 4.900 5.300 5.200-.4.400-.7 1-.8 1.800',
+  branch: 'M7 4v11M7 15a2.300 2.300 0 1 0 0 4.600A2.300 2.300 0 0 0 7 15ZM17 4.500a2.300 2.300 0 1 0 0 4.600 2.300 2.300 0 0 0 0-4.600ZM17 9.100c0 4-6 3.400-9.500 6.200',
+  spark: 'M11 4.500 12.700 9.800 18 11.500 12.700 13.200 11 18.500 9.300 13.200 4 11.500 9.300 9.800 11 4.500ZM18.500 16v4M16.500 18h4', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM12 8v4.500l3 2', right: 'M5 12h13M13 7l5 5-5 5',
   mic: 'M12 4a2.700 2.700 0 0 0-2.700 2.700v5a2.700 2.700 0 0 0 5.400 0v-5A2.700 2.700 0 0 0 12 4ZM6 11.500a6 6 0 0 0 12 0M12 17.500V21M9 21h6',
   memory: 'M7 4h10v16l-5-4-5 4V4Z', ghost: 'M6 20v-9a6 6 0 0 1 12 0v9l-2-1.700-2 1.700-2-1.700-2 1.700-2-1.700ZM10 11h.01M14 11h.01',
   pickaxe: 'M7.500 5.200C12.500 3.600 20.400 11.500 18.800 16.500 17.200 13.200 10.800 6.800 7.500 5.200ZM13.800 10.200 4.500 19.500',
@@ -83,7 +87,7 @@ export async function call(method, url, body, signal) {
     res = await fetch(`/api/${url}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal });
   } catch { throw new Error('Sapphire lost its connection. Restart the app.'); }
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: res.status, need: j.need });
   return j;
 }
 

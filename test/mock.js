@@ -33,6 +33,7 @@ function reply(body) {
   const sys = body.messages[0]?.content || '';
   const last = body.messages.at(-1).content;
   const q = typeof last === 'string' ? last : last[0].text;
+  if (sys.startsWith('Translate this description')) return behave.english ?? 'a red fox in the snow';
   if (behave.say && !sys.startsWith('Extract')) return behave.say;
   if (sys.startsWith('Extract lasting facts')) return typeof behave.facts === 'function' ? behave.facts(q) : behave.facts;
   if (sys.includes('You plan web searches')) return '{"queries": ["laptop repair cost"]}';

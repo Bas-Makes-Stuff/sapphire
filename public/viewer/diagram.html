@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Diagram</title>
+<style>
+html, body { margin: 0; height: 100%; }
+body { font: 15px/1.5 "Segoe UI", -apple-system, system-ui, sans-serif; }
+#box { min-height: 100%; box-sizing: border-box; padding: 24px; display: grid; place-items: safe center; }
+.inline #box { padding: 14px; min-height: 0; }
+#box svg { max-width: 100%; height: auto; cursor: zoom-in; }
+.full #box { justify-items: start; } .full #box svg { max-width: none !important; cursor: zoom-out; }
+</style>
+<script src="/vendor/mermaid.js"></script>
+<script src="/viewer/diagram.js"></script>
+</head>
+<body><div id="box"></div></body>
+</html>

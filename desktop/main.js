@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, Menu, shell, dialog, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, Menu, nativeImage, shell, dialog, session, systemPreferences } from 'electron';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
@@ -18,12 +18,20 @@ else {
   app.whenReady().then(launch).catch((e) => { dialog.showErrorBox("Sapphire couldn't start", String(e?.message || e)); app.quit(); });
 }
 
+/** A picture that fits in a square of `most` pixels, for picture AIs that only take small ones. */
+function shrink(bytes, most) {
+  const img = nativeImage.createFromBuffer(bytes);
+  const { width, height } = img.getSize();
+  if (!width || Math.max(width, height) <= most) return null;
+  return img.resize({ ...(width >= height ? { width: most } : { height: most }), quality: 'best' }).toJPEG(92);
+}
+
 async function launch() {
   // The name, chats and encrypted keys live in the user's own app folder.
   process.env.SAPPHIRE_DATA ||= path.join(app.getPath('userData'), 'library');
   const { start } = await import('../server/index.js');
   const { installOnClose } = await import('../server/updates.js');
-  const served = await start(0, app.isPackaged ? { install } : {});
+  const served = await start(0, { shrink, ...(app.isPackaged ? { install } : {}) });
   app.on('will-quit', () => { if (!installing && !shuttingDown) installOnClose(); });
   home = served.url;
   door = served.open;

@@ -1,14 +1,15 @@
 import { h, icon, call, copy, still, dropDialog } from './ui.js';
 import { S, savePrefs, loadModels, refresh } from './app.js';
 import { openSettings } from './settings.js';
+import { BILLING } from './picker.js';
 
 export const web = (href, label) => h('a.btn.small', { href, target: '_blank', rel: 'noreferrer' }, icon('open'), label);
 
 // What a key from these services looks like, so a freshly copied one can be recognised.
-const LOOKS = { google: /^(AIza[\w-]{35}|AQ\.[\w.-]{20,300})$/, groq: /^gsk_\w{30,}$/ };
+const LOOKS = { google: /^(AIza[\w-]{35}|AQ\.[\w.-]{20,300})$/, groq: /^gsk_\w{30,}$/, github: /^(github_pat_\w{50,255}|gh[po]_\w{30,255})$/ };
 
 /** Asks to connect one AI, right where it is needed. Runs `then` once it works. `why` names what needs it. */
-export function connect(id, { why, then } = {}) {
+export function connect(id, { why, then, pays } = {}) {
   const p = S.providers.find((x) => x.id === id);
   if (!p) return;
   let ok = false;
@@ -101,12 +102,16 @@ export function connect(id, { why, then } = {}) {
           h('li', `Open a new ${win ? 'PowerShell' : 'Terminal'} window, paste this and sign in with your Claude account:`, cmd('claude auth login')), h('li', 'Come back here.')),
         h('div.row', web('https://code.claude.com/docs/en/setup', 'Help with installing')));
     },
-    key: () => {
+    github: () => PAGES.key({
+      title: 'Connect GitHub', text: 'Sapphire can then read your repositories, and save files, issues and pull requests when you press the button for it.',
+      steps: h('ol', h('li', 'Press Open GitHub and sign in. The page is already filled in.'), h('li', 'Under Repository access, choose All repositories or the ones you want.'), h('li', 'Press Generate token, then Copy. Sapphire picks it up when you come back.')),
+    }),
+    key: (own) => {
       const free = p.plan === 'free';
       const looks = LOOKS[p.id];
       let fresh;
-      const input = h('input.input', { type: 'password', autocomplete: 'off', placeholder: looks ? 'Or paste your key here' : 'Paste your key here', 'aria-label': `${p.name} key` });
-      const get = web(p.keyUrl, free ? 'Get a free key' : 'Get a key');
+      const input = h('input.input', { type: 'password', autocomplete: 'off', placeholder: `${looks ? 'Or paste your' : 'Paste your'} ${own ? 'token' : 'key'} here`, 'aria-label': `${p.name} key` });
+      const get = web(p.keyUrl, own ? 'Open GitHub' : free ? 'Get a free key' : 'Get a key');
       if (looks) {
         // Looks at the clipboard only after the user went to get a key, and only keeps something that is one.
         const grab = async () => {
@@ -116,10 +121,11 @@ export function connect(id, { why, then } = {}) {
         };
         get.addEventListener('click', () => { addEventListener('focus', grab); d.addEventListener('close', () => removeEventListener('focus', grab)); });
       }
-      return page(`Connect ${p.name}`, `${why ? `${why} needs ${free ? 'a free' : 'a'} key. ` : ''}${p.note}`,
+      const nano = pays && p.id === 'google';
+      return page(`Connect ${p.name}`, own ? own.text : nano ? `${why} costs about $0.034 a picture. Google wants billing turned on for your key, usually with $5 up front. Without billing the same key still gives you Gemini for free.` : `${why ? `${why} needs ${free && !pays ? 'a free' : 'a'} key. ` : ''}${p.note}`,
         act('Connect', 'Checking…', async (b) => {
           const key = input.value.trim();
-          if (!key) { input.focus(); throw new Error('Paste your key first.'); }
+          if (!key) { input.focus(); throw new Error(own ? 'Paste your token first.' : 'Paste your key first.'); }
           // A key Google just made can take a minute before it works.
           for (let tries = p.id === 'google' && key === fresh ? 7 : 0; ; tries--) {
             try { await call('PUT', `keys/${p.id}`, { key }); break; } catch (x) { if (tries < 1 || !d.open) throw x; }
@@ -129,8 +135,8 @@ export function connect(id, { why, then } = {}) {
           }
           await done();
         }),
-        looks && h('p.hint', `${p.id === 'google' ? 'Google has no sign-in for other apps, but its key is free. ' : ''}Sign in there, create a key and press Copy. Sapphire picks it up when you come back.`),
-        h('div.row', get, p.app && web(p.app, 'Open its free app')), input,
+        own ? own.steps : looks && h('p.hint', `${p.id === 'google' ? 'Google has no sign-in for other apps, but its key is free. ' : ''}Sign in there, create a key and press Copy. Sapphire picks it up when you come back.`),
+        h('div.row', get, nano && web(BILLING, 'Turn on billing'), p.app && web(p.app, 'Open its free app')), input,
         h('p.hint', 'Encrypted on this computer and only sent to this service.'));
     },
   };

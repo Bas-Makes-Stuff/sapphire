@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { OLLAMA_URL, BUILD, decrypt } from './config.js';
+import { tokens, tokensOf } from './tokens.js';
 import { all, get, countUse } from './db.js';
 import { ProviderError } from './errors.js';
 import { sse, chatgptModels, chatgptStream, claudePlanStream } from './plans.js';
@@ -68,6 +69,12 @@ export const PROVIDERS = {
   cloudflare: {
     name: 'Cloudflare images', plan: 'free', kind: 'image', keyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai', base: 'https://api.cloudflare.com/client/v4',
     note: 'FLUX.2, about 95 pictures a day free. Needs a free Cloudflare account.',
+  },
+  github: {
+    name: 'GitHub', plan: 'free', kind: 'code', base: 'https://api.github.com',
+    // The page to make a token, with what Sapphire needs already filled in.
+    keyUrl: 'https://github.com/settings/personal-access-tokens/new?name=Sapphire&description=Lets+Sapphire+read+your+repositories+and+save+work+when+you+press+the+button&expires_in=366&contents=write&issues=write&pull_requests=write&actions=read',
+    note: 'Work with your repositories: ask about the code, issues and pull requests, and save files back.',
   },
 };
 
@@ -239,7 +246,7 @@ export async function openrouterImages() {
     const makers = new Map();
     for (const x of (await getJson(`${PROVIDERS.openrouter.base}/images/models`, {}, 5e3)).data) {
       const maker = x.id.split('/')[0];
-      if (!/vector|edit|remove|panorama/.test(x.id) && x.supported_parameters?.aspect_ratio && !makers.has(maker)) makers.set(maker, { id: `openrouter:${x.id}`, name: x.name.replace(/^[^:]+: /, ''), provider: 'openrouter', note: `${x.name.split(':')[0]}. Uses your OpenRouter credit`, ratios: x.supported_parameters.aspect_ratio.values || [] });
+      if (!/vector|edit|remove|panorama/.test(x.id) && x.supported_parameters?.aspect_ratio && !makers.has(maker)) makers.set(maker, { id: `openrouter:${x.id}`, name: x.name.replace(/^[^:]+: /, ''), provider: 'openrouter', note: `${x.name.split(':')[0]}. Uses your OpenRouter credit`, ratios: x.supported_parameters.aspect_ratio.values || [], edits: x.supported_parameters.input_references ? Math.min(x.supported_parameters.input_references.max || 4, 14) : maker === 'google' ? 4 : 0 });
     }
     const first = ['google', 'openai', 'black-forest-labs'];
     pictures = { at: Date.now(), items: [...makers].sort(([a], [b]) => (first.indexOf(a) + 1 || 9) - (first.indexOf(b) + 1 || 9)).map(([, x]) => x).slice(0, 14) };
@@ -422,7 +429,7 @@ const PLAN_IDLE_MS = 300e3; // plan models may think for minutes without sending
 const effortFor = (x, effort) => (effort === 'off' && x.provider === 'kilo' ? 'off' : ['quick', 'off'].includes(effort) ? (x.efforts.includes('low') ? 'low' : undefined) : x.efforts.includes(effort) ? effort : undefined);
 
 /** Runs one model. onText/onThink get pieces as they arrive. Returns the full text. */
-export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onServed, backups, startMs } = {}) {
+export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, backups, startMs } = {}) {
   const idle = new AbortController();
   const wait = x.plan ? PLAN_IDLE_MS : IDLE_MS;
   let timer = setTimeout(() => idle.abort(), (x.open && startMs) || wait);
@@ -451,7 +458,11 @@ export async function runOne(userId, x, msgs, { effort, signal, onText, onThink,
     if (err.kind === 'auth' || err.kind === 'signin') err.need = x.provider;
     err.partial = text;
     throw err;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    // An AI that never started answering took nothing.
+    if (text) onUse?.({ in: tokensOf(msgs), out: tokens(text) });
+  }
 }
 
 const why = { limit: 'hit its limit', credit: 'has no credit left', auth: "didn't accept its key", down: 'is not responding', toolong: "couldn't fit this message", bad: 'returned an error', refused: 'declined', signin: 'needs you to sign in again', noplan: "isn't part of your plan" };

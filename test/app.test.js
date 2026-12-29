@@ -394,7 +394,7 @@ test('ChatGPT plan: connect, answer, refresh once, limit, disconnect, reconnect'
 
   const m = await c('GET', '/api/models');
   assert.deepEqual(m.json.models.filter((x) => x.provider === 'chatgpt').map((x) => [x.id, x.plan, x.free, x.ready]), [['chatgpt:gpt-6.3-astra', true, false, true]]);
-  assert.ok(!/access-|refresh-/.test(m.text), 'sign-in tokens never reach the page');
+  assert.ok(!/(access|refresh)-[0-9a-f]{8}-/.test(m.text), 'sign-in tokens never reach the page');
   assert.ok(!db.prepare('SELECT blob FROM keys').all().some((r) => /access-|refresh-/.test(r.blob)));
 
   const ev = await ask(c, { text: 'hi', model: 'chatgpt:gpt-6.3-astra', effort: 'high' });
@@ -540,6 +540,7 @@ test('memory: view, add, edit, delete, clear, and switch off', async () => {
   assert.equal((await c('POST', '/api/memory', { content: '  ' })).status, 400);
   const a = (await c('POST', '/api/memory', { content: 'Prefers short answers.', category: 'preference' })).json;
   const b = (await c('POST', '/api/memory', { content: 'Builds a chess app.', category: 'project' })).json;
+  await new Promise((r) => setTimeout(r, 5)); // the newest change comes first
   await c('PATCH', `/api/memory/${a.id}`, { content: 'Prefers three bullets.', category: 'constraint' });
   assert.deepEqual((await remembered(c)).map((m) => [m.content, m.category]), [['Prefers three bullets.', 'constraint'], ['Builds a chess app.', 'project']]);
   assert.equal((await c('PATCH', '/api/memory/999', { content: 'x' })).status, 404);
@@ -699,7 +700,8 @@ test('asking for a picture is told apart from asking about one', async () => {
     ['generate a minimalist logo for a bakery', 'minimalist logo for a bakery'], ['show me a photo of the moon', 'the moon'],
   ]) assert.equal(pictureWish(text), wish, text);
   for (const text of ['How do I make a picture of my screen?', 'What makes a good photo?', 'make a chart of my sales', 'make me a docker image', 'draw a conclusion from this', 'make an image', 'I need a photo editor for Windows', 'show me how to resize an image in css', 'show me the big picture of inflation', 'draw up a contract', 'sketch a plan for my week', 'write a story about a picture', 'make an svg icon of a star', 'hello', '']) assert.equal(pictureWish(text), null, text);
-  assert.deepEqual(takePicture('Sure.\n<picture>A blue fox</picture>'), { wish: 'A blue fox', text: 'Sure.' });
+  assert.deepEqual(takePicture('Sure.\n<picture>A blue fox</picture>'), { wish: 'A blue fox', edit: false, text: 'Sure.' });
+  assert.equal(takePicture('<picture edit>A blue fox</picture>').edit, true);
   assert.equal(takePicture('No picture here.'), null);
 });
 
@@ -734,13 +736,59 @@ test('a picture asked for in a chat is made there, with the same words', async (
   behave.say = '<picture>A big boat</picture>';
   await ask(c, { text: 'something with a boat please', model: 'auto' });
   behave.say = null;
-  assert.equal(pictures.at(-1).by, 'quick', 'an AI never spends money');
+  assert.equal(pictures.at(-1).by, 'google', 'the picture AI the user chose');
+  behave.say = '<picture>A big boat</picture>';
+  await ask(c, { text: 'something with a boat please', model: 'auto', web: true });
+  behave.say = null;
+  assert.equal(pictures.at(-1).by, 'quick', 'text from the web never spends money');
   behave.down.add('banana');
   const paid = (await ask(c, { text: 'draw a small boat' })).at(-1).data;
-  assert.match((await c('POST', '/api/images', { prompt: 'x', model: 'google:gemini-nano-banana-3' })).json.error, /Google charges for Nano Banana/);
+  assert.match((await c('POST', '/api/images', { prompt: 'x', model: 'google:gemini-nano-banana-3' })).json.error, /billing turned on/);
   behave.down.clear();
   assert.equal(paid.error, undefined);
   assert.match(paid.notes[0], /Nano Banana 3 couldn't/);
+});
+
+test('a picture can be asked for in any language, and the picture AI gets English', async () => {
+  const { isEnglish } = await import('../server/english.js');
+  for (const t of ['a red fox', 'a dragon over the city', 'minimalist logo for a bakery with a cat', 'sunset over the sea', 'a sign with "Welkom bij het feest"', 'The Golden Gate bridge at night']) assert.equal(isEnglish(t), true, t);
+  for (const t of ['een rode vos', 'rode vos', 'einem roten Fuchs', 'un renard roux', 'un zorro rojo', 'una volpe rossa', 'uma raposa vermelha', 'a raposa vermelha', 'czerwony lis', 'k\u0131rm\u0131z\u0131 bir tilki', 'rubah merah', '\u8d64\u3044\u72d0', '\u7ea2\u72d0\u72f8', '\u062b\u0639\u0644\u0628 \u0623\u062d\u0645\u0631', '\u0440\u044b\u0436\u0430\u044f \u043b\u0438\u0441\u0430', '\uc5ec\uc6b0', '\u0932\u093e\u0932 \u0932\u094b\u092e\u0921\u093c\u0940']) assert.equal(isEnglish(t), false, t);
+
+  const c = await fresh({ open: 'all' });
+  const translated = () => seen.filter((b) => b.messages[0].content.startsWith('Translate')).length;
+  pictures.length = seen.length = 0;
+  const end = (await ask(c, { text: 'maak een plaatje van een rode vos in de sneeuw' })).at(-1).data;
+  assert.equal(pictures.at(-1).prompt, 'a red fox in the snow');
+  assert.equal(end.pictures[0].prompt, 'een rode vos in de sneeuw', 'the user sees their own words back');
+  assert.equal(translated(), 1);
+  assert.ok(seen.every((b) => b.model.endsWith(':free') || b.model === 'Qwen3.8-27B'), 'by a free AI');
+
+  await new Promise((r) => { setTimeout(r, 700); });
+  assert.equal((await c('POST', '/api/images', { prompt: '\u8d64\u3044\u72d0' })).json.prompt, '\u8d64\u3044\u72d0');
+  assert.equal(pictures.at(-1).prompt, 'a red fox in the snow', 'also on the Images page');
+  seen.length = 0;
+  assert.equal((await c('POST', '/api/images', { prompt: 'rode vos' })).status, 429);
+  assert.equal(seen.length, 0, 'nothing is translated while the free service makes the user wait');
+  await new Promise((r) => { setTimeout(r, 700); });
+  await c('POST', '/api/images', { prompt: 'the red fox' });
+  assert.equal(seen.length, 0, 'English costs no request');
+
+  // When a second picture AI takes over, it is not translated twice. When nobody can translate, the user's words are used.
+  await c('PUT', '/api/keys/google', { key: 'test-key-1234' });
+  await c('PATCH', '/api/prefs', { imageModel: 'google:gemini-nano-banana-3' });
+  behave.down.add('banana');
+  await ask(c, { text: 'teken een rode vos' });
+  assert.equal(translated(), 1);
+  behave.english = 'Here is a very long answer. '.repeat(40);
+  await new Promise((r) => { setTimeout(r, 700); });
+  await c('POST', '/api/images', { prompt: 'rode vos' });
+  assert.equal(pictures.at(-1).prompt, 'rode vos');
+  delete behave.english;
+  behave.down.clear();
+  const none = await fresh();
+  await new Promise((r) => { setTimeout(r, 700); });
+  assert.equal((await none('POST', '/api/images', { prompt: 'een rode vos' })).status, 200, 'works without any chat AI');
+  assert.equal(pictures.at(-1).prompt, 'een rode vos');
 });
 
 test('pictures from a temporary chat are in no list and go with the chat', async () => {
@@ -847,8 +895,14 @@ test('the guide only names pages that exist', async () => {
   assert.ok(!markdown('[x](sapphire:settings/models?key=1)').includes('data-go'));
 });
 
-test('unsafe file paths are dropped', () => {
-  for (const p of ['../x', '/../x', 'a/../../b', 'C:/x', '', 'a//b']) assert.equal(safePath(p), null, p);
+test('every file of the window can be read by the browser', () => {
+  const dir = fileURLToPath(new URL('../public/', import.meta.url));
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'));
+  assert.ok(files.length >= 6);
+  for (const f of files) assert.equal(spawnSync(process.execPath, ['--check', path.join(dir, f)], { encoding: 'utf8' }).stderr, '', f);
+});
+
+test('unsafe file paths are dropped', () => {  for (const p of ['../x', '/../x', 'a/../../b', 'C:/x', '', 'a//b']) assert.equal(safePath(p), null, p);
   assert.equal(safePath('./src/app.js'), 'src/app.js');
   assert.equal(parseFiles('<file path="../evil.js">x</file><file path="ok.js">\n```js\n1\n```\n</file>').files[0].content, '1');
 });

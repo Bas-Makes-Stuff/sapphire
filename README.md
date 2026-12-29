@@ -2,8 +2,8 @@
 
 Every AI. One best answer. A desktop app for Windows and Mac.
 
-Sapphire looks things up, asks several AIs at the same time, checks them against each other and gives
-you one direct answer.
+Sapphire asks several AIs at the same time, checks them against each other and gives you one direct answer.
+Switch on Research and it looks things up first.
 
 **[Website and downloads](https://bas-makes-stuff.github.io/sapphire/)**
 
@@ -31,7 +31,7 @@ Windows: **More info > Run anyway**. Mac: **System Settings > Privacy & Security
 | Ollama | Free | Runs on your own computer |
 
 Pictures without an account come from Pollinations, or from volunteers of AI Horde, which takes minutes. Free accounts at Cloudflare
-and Pollinations add FLUX.2, Z-Image and more. Google's Nano Banana costs money through a key, and is free in Google's own Gemini app.
+and Pollinations add FLUX.2, Z-Image and more. Google's Nano Banana needs a key with billing turned on, and is free in Google's own Gemini app.
 
 Web searches go to Exa, Tavily or Wikipedia. The free AIs are only used after you turn them on, and Sapphire
 asks for a key at the moment you pick something that needs one. Paid AIs only answer when you pick them yourself.
@@ -40,7 +40,14 @@ asks for a key at the moment you pick something that needs one. Paid AIs only an
 
 - **Chat** with Fusion, or with one AI you pick, at the effort you set.
 - **Fusion** asks every free model of the services you connected, up to 12. **Settings > Fusion** can bring that down to the best three.
-- **Pictures**: ask for one in a chat, or open **Images** to choose the picture AI and shape.
+- **Pictures**: ask for one in a chat, or open **Images** to choose the picture AI and shape. Any language works: a free AI translates the description to English first.
+- **Change a picture**: attach a photo in **Images** and say what should be different.
+- **GitHub**: connect it in **Settings > Connectors** and open a repository as a project. The AIs look things up in its code, issues and pull requests. Save files back as a pull request or straight to the main branch. Nothing changes on GitHub until you press the button.
+- **Checklists and tables** in the chat that you can tick, edit and sort. An open checklist stays in sight above the message box.
+- **Files next to the chat**: documents, Mermaid diagrams, SVG drawings, tables, pages and React components, with every version and what changed.
+- **Project files**: add PDFs, files, folders, repositories and notes. Only the parts that fit your question go along.
+- **Skills**: saved instructions such as Code review. Type `/` in the message box.
+- **Room in a chat**: the ring at the top right shows how full it is, and one button sums up the start.
 - **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or a free AI. Sapphire keeps no recording.
 - **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
 - **Deep research** reads more sources and writes a report.
@@ -79,7 +86,7 @@ npm run build:mac
 ```
 
 The Mac version has to be built on a Mac. **Actions > Build Sapphire** builds both on GitHub's machines.
-Pushing a tag such as `v1.4.0` also puts them online as a release. The website's download buttons and the app's updates both use the newest one.
+Pushing a tag such as `v1.5.0` also puts them online as a release. The website's download buttons and the app's updates both use the newest one.
 Raise `version` in `package.json` first.
 
 `npm run build:personal` makes a copy for yourself that can also use your own Claude plan through Claude Code.

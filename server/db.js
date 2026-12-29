@@ -49,6 +49,42 @@ db.exec('DELETE FROM chats WHERE temporary=1');
 // Since 1.4: pictures made in a temporary chat, removed by images.js.
 if (!db.prepare('PRAGMA table_info(images)').all().some((c) => c.name === 'temporary')) db.exec('ALTER TABLE images ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
 
+const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
+
+/* Since 1.5: every version of a file, the summary of a compacted chat, how much text a chat took, what a project knows, and skills. */
+if (!has('versions', 'n')) {
+  db.exec(`CREATE TABLE versions(
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, path TEXT NOT NULL, n INTEGER NOT NULL, content TEXT,
+    made_by TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, PRIMARY KEY(chat_id, path, n));
+    INSERT INTO versions SELECT chat_id, path, 1, content, '', updated FROM files;`);
+}
+for (const [name, type] of [['summary', "TEXT NOT NULL DEFAULT ''"], ['summary_to', 'INTEGER NOT NULL DEFAULT 0'], ['tokens_in', 'INTEGER NOT NULL DEFAULT 0'], ['tokens_out', 'INTEGER NOT NULL DEFAULT 0'], ['cost', 'REAL NOT NULL DEFAULT 0']]) {
+  if (!has('chats', name)) db.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
+}
+for (const c of ['repo', 'repo_sha']) if (!has('projects', c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+if (!has('chats', 'repo')) db.exec("ALTER TABLE chats ADD COLUMN repo TEXT NOT NULL DEFAULT ''");
+if (!has('users', 'skills')) db.exec('ALTER TABLE users ADD COLUMN skills INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS knowledge(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL,
+  files INTEGER NOT NULL, chars INTEGER NOT NULL, body TEXT, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS passages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, knowledge_id INTEGER NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+  file TEXT NOT NULL, place TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS knowledge_project ON knowledge(project_id);
+CREATE INDEX IF NOT EXISTS passages_knowledge ON passages(knowledge_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS passage_words USING fts5(body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER IF NOT EXISTS passages_gone AFTER DELETE ON passages BEGIN DELETE FROM passage_words WHERE rowid=old.id; END;
+CREATE TABLE IF NOT EXISTS skills(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, prompt TEXT NOT NULL, web INTEGER, model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+`);
+
+export function transaction(fn) {
+  db.exec('BEGIN');
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+
 const cache = new Map();
 const prep = (sql) => {
   if (!cache.has(sql)) cache.set(sql, db.prepare(sql));

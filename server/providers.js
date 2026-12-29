@@ -63,7 +63,11 @@ export const PROVIDERS = {
   },
   pollinations: {
     name: 'Pollinations images', plan: 'free', kind: 'image', keyUrl: 'https://enter.pollinations.ai/keys', base: 'https://gen.pollinations.ai',
-    note: 'Pictures work without it. A key gives you better ones.',
+    note: 'Pictures work without it. A key gives you Z-Image, MAI and FLUX from your free Quest balance.',
+  },
+  cloudflare: {
+    name: 'Cloudflare images', plan: 'free', kind: 'image', keyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai', base: 'https://api.cloudflare.com/client/v4',
+    note: 'FLUX.2, about 95 pictures a day free. Needs a free Cloudflare account.',
   },
 };
 
@@ -111,6 +115,25 @@ const CATALOG = [
   m('deepseek', 'deepseek-v4-pro', 'DeepSeek V4 Pro', 93, { efforts: ['low', 'high', 'max'] }),
   m('deepseek', 'deepseek-flash', 'DeepSeek V4.1 Flash', 85, { efforts: ['low', 'high', 'max'] }),
 ];
+
+/* Services add models all the time. Whatever a connected key can use for chatting joins the list by itself.
+   Only names known to be free count as free, anything else is marked as paid. */
+const FOUND = {
+  google: {
+    chat: /^(gemini-|gemma-)/, not: /embedding|image|banana|tts|live|audio|transcri|translate|robotics|omni|veo|lyria|genie|decision|research|computer|antigravity|latest|tuning|customtools|-\d{3}$|-\d\d-\d\d(\d\d)?$|^gemini-2\.5-(flash|pro)$|argon/,
+    make: (id) => ({ free: /^(gemini-[\d.]+-flash(-lite)?(-preview)?|gemma-4-.+)$/.test(id), vision: true, efforts: /^gemini-[3-9]/.test(id) ? LMH : [], rank: /^gemma/.test(id) ? 72 : /lite/.test(id) ? 64 : /flash/.test(id) ? 75 : 88 }),
+  },
+  groq: { chat: /./, not: /whisper|tts|guard|orpheus|compound|embed|distil|playai/, make: () => ({ free: true, rank: 62 }) },
+  openai: { chat: /^(gpt-\d|o\d)/, not: /image|audio|realtime|tts|transcri|search|codex|instruct|research|pro\b|-\d{4}-\d\d-\d\d$/, make: () => ({ vision: true, rank: 60 }) },
+  deepseek: { chat: /^deepseek/, not: /ocr|embed/, make: () => ({ rank: 70 }) },
+};
+const SPELL = { gpt: 'GPT', oss: 'OSS', glm: 'GLM', it: '', deepseek: 'DeepSeek' };
+const nameOf = (id) => id.split('/').pop().split('-').map((w) => SPELL[w] ?? (/^\d+b$/.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).filter(Boolean).join(' ');
+function discovered(provider, ids) {
+  const f = FOUND[provider];
+  if (!f || !(ids instanceof Set)) return [];
+  return [...ids].filter((id) => f.chat.test(id) && !f.not.test(id) && !CATALOG.some((c) => c.provider === provider && c.model === id)).map((id) => m(provider, id, nameOf(id), 60, f.make(id)));
+}
 
 export const keyFor = (userId, provider) => {
   const row = get('SELECT blob FROM keys WHERE user_id=? AND provider=?', userId, provider);
@@ -197,6 +220,7 @@ export async function modelsFor(userId) {
     .filter((x) => offered(x.provider) && (!(live[x.provider] instanceof Set) || live[x.provider].has(x.model)))
     .map((x) => ({ ...x, ready: keys.has(x.provider) }));
   for (const p of ['chatgpt', 'openrouter', 'ollama']) for (const x of live[p] || []) out.push({ ...x, ready: true });
+  for (const p of Object.keys(FOUND)) for (const x of discovered(p, live[p])) out.push({ ...x, ready: true });
   return out.map((x) => ({ ...x, waitUntil: cooldownOf(userId, x) || undefined }));
 }
 
@@ -230,7 +254,11 @@ export async function testKey(provider, key) {
     try { await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 12e3 }).models.list({ limit: 1 }); } catch (e) { throw anthropicProblem(e); }
   } else if (provider === 'openrouter') await getJson(`${p.base}/key`, authHeaders(key));
   else if (provider === 'pollinations') await getJson(`${p.base}/account/key`, authHeaders(key));
-  else if (provider === 'tavily') await getJson(`${p.base}/usage`, authHeaders(key));
+  else if (provider === 'cloudflare') {
+    // Two things in one: the account and a token that may use its AIs. Listing them checks both and makes nothing.
+    const [account, token] = key.split(/:(.*)/s);
+    await getJson(`${p.base}/accounts/${account}/ai/models/search?per_page=1`, authHeaders(token));
+  } else if (provider === 'tavily') await getJson(`${p.base}/usage`, authHeaders(key));
   else if (provider === 'zai') {
     // Z.ai documents no key check, so ask the free model for a single token.
     const res = await fetch(`${p.base}/chat/completions`, {

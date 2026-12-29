@@ -6,13 +6,29 @@ import { all, get, run, countUse } from './db.js';
 import { PROVIDERS, keyFor, openrouterImages } from './providers.js';
 import { HttpError } from './errors.js';
 
+/* Read from each service's own lists and prices in December 2026. No service gives Google's Nano Banana
+   away through an API: it is only free in Google's own app, so it is under Paid here. */
+const QUEST = 'Uses your free Quest balance at Pollinations';
 export const IMAGE_MODELS = [
-  { id: 'free', name: 'Free images', provider: null, free: true, note: 'No key needed. One every 45 seconds, up to 768 px.' },
-  { id: 'pollinations:black-forest-labs/flux.1-schnell', name: 'FLUX.1 Schnell', provider: 'pollinations', free: true, note: "Uses your key's free allowance." },
+  { id: 'free', name: 'Quick and free', provider: null, free: true, note: 'One every 45 seconds, up to 768 px' },
+  { id: 'horde:Z-Image-Turbo', name: 'Z-Image Turbo', provider: null, free: true, volunteers: true, steps: 8, cfg: 1 },
+  { id: 'horde:Flux.1-Schnell fp8 (Compact)', name: 'FLUX.1 Schnell', provider: null, free: true, volunteers: true, steps: 4, cfg: 1 },
+  { id: 'horde:AlbedoBase XL (SDXL)', name: 'AlbedoBase XL', provider: null, free: true, volunteers: true, steps: 20, cfg: 6 },
+  { id: 'horde:Juggernaut XL', name: 'Juggernaut XL', provider: null, free: true, volunteers: true, steps: 20, cfg: 6 },
+  { id: 'cloudflare:@cf/black-forest-labs/flux-2-klein-4b', name: 'FLUX.2 Klein', provider: 'cloudflare', free: true, note: 'About 95 a day free', form: true },
+  { id: 'cloudflare:@cf/black-forest-labs/flux-2-klein-9b', name: 'FLUX.2 Klein 9B', provider: 'cloudflare', free: true, note: 'Better, about 7 a day free', form: true },
+  { id: 'cloudflare:@cf/black-forest-labs/flux-1-schnell', name: 'FLUX.1 Schnell (Cloudflare)', provider: 'cloudflare', free: true, note: 'Square only, about 170 a day free' },
+  { id: 'pollinations:tongyi-mai/z-image-turbo', name: 'Z-Image Turbo (Pollinations)', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'pollinations:microsoft/mai-image-2.7-flash', name: 'MAI Image 2.7 Flash', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'pollinations:microsoft/mai-image-2.7', name: 'MAI Image 2.7', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'pollinations:black-forest-labs/flux.1.1-pro', name: 'FLUX 1.1 Pro', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'pollinations:openmoss/moss-image', name: 'MOSS Image', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'pollinations:black-forest-labs/flux.1-schnell', name: 'FLUX.1 Schnell (Pollinations)', provider: 'pollinations', free: true, note: QUEST },
+  { id: 'google:gemini-nano-banana-3', name: 'Nano Banana 3', provider: 'google', note: 'Needs a Google key with billing' },
+  { id: 'google:gemini-nano-banana-2.1', name: 'Nano Banana 2.1', provider: 'google', note: 'Needs a Google key with billing' },
   { id: 'zai:glm-image', name: 'GLM-Image', provider: 'zai', note: '$0.015 per image' },
-  { id: 'google:gemini-3.1-flash-image', name: 'Gemini 3.1 Flash Image', provider: 'google', note: 'Paid, uses your Google credit' },
-  { id: 'openai:gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare', provider: 'openai', note: 'Paid, uses your OpenAI credit' },
-  { id: 'openai:gpt-image-2.6-sunburst', name: 'GPT Image 2.6 Sunburst', provider: 'openai', note: 'Paid, uses your OpenAI credit' },
+  { id: 'openai:gpt-image-2.6-flare', name: 'GPT Image 2.6 Flare', provider: 'openai', note: 'Uses your OpenAI credit' },
+  { id: 'openai:gpt-image-2.6-sunburst', name: 'GPT Image 2.6 Sunburst', provider: 'openai', note: 'Uses your OpenAI credit' },
 ];
 
 const SHAPES = {
@@ -20,7 +36,8 @@ const SHAPES = {
   wide: { ratio: '3:2', free: [768, 512], big: [1216, 832], zai: '1568x1056', openai: '1536x1024' },
   tall: { ratio: '2:3', free: [512, 768], big: [832, 1216], zai: '1056x1568', openai: '1024x1536' },
 };
-const FREE_WAIT = 45e3;
+/** Addresses and waiting times, so tests can use their own. */
+export const FREE = { quick: 'https://image.pollinations.ai', horde: 'https://aihorde.net/api/v2', gap: 45e3, look: 4e3, most: 9.5 * 60e3 };
 let freeReadyAt = 0;
 
 async function fetchBytes(url, options = {}) {
@@ -30,10 +47,11 @@ async function fetchBytes(url, options = {}) {
     throw new HttpError(504, 'The image service took too long. Try again.');
   }
   if (!res.ok) {
-    const msg = await res.text().then((t) => { try { const j = JSON.parse(t); return j.error?.message || j.message || ''; } catch { return ''; } });
+    const msg = await res.text().then((t) => { try { const j = JSON.parse(t); return j.error?.message || j.errors?.[0]?.message || j.message || ''; } catch { return ''; } });
     // The keyless service reports its 45 second limit as 402 with Retry-After.
     const wait = Number(res.headers.get('retry-after')) || 0;
     if (options.keyless && (res.status === 402 || res.status === 429)) throw Object.assign(new HttpError(429, `The free image service allows one picture every 45 seconds. Ready in ${wait || 45} seconds.`), { wait: wait || 45 });
+    if (options.google && [402, 403, 429].includes(res.status)) throw new HttpError(402, "Google charges for Nano Banana, and this key can't pay for it. Pick a free one, or use it free in Google's own app.");
     if (res.status === 429) throw new HttpError(429, 'The image limit was reached. Wait a bit and try again.');
     if (res.status === 401 || res.status === 403) throw new HttpError(400, "The image service didn't accept the key.");
     if (res.status === 402) throw new HttpError(402, 'That account has no image credit left.');
@@ -41,6 +59,8 @@ async function fetchBytes(url, options = {}) {
   }
   return res;
 }
+const bytesOf = async (res) => Buffer.from(await res.arrayBuffer());
+const jsonPost = (body, headers = {}) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
 
 function sniff(b) {
   if (b[0] === 0xff && b[1] === 0xd8) return ['image/jpeg', 'jpg'];
@@ -49,51 +69,108 @@ function sniff(b) {
   throw new HttpError(502, "The image service didn't return a picture.");
 }
 
-export async function makeImage(userId, { prompt, model = 'free', shape = 'square' }, signal) {
+/** AI Horde: volunteers make the picture. Asks how it is going until it is done, and takes the request back when stopped. */
+async function horde(x, name, prompt, [width, height], signal, progress) {
+  const headers = { apikey: '0000000000', 'Client-Agent': 'Sapphire:1:unknown' };
+  const { id } = await (await fetchBytes(`${FREE.horde}/generate/async`, { signal, ...jsonPost({
+    prompt, params: { width, height, steps: x.steps, cfg_scale: x.cfg, sampler_name: 'k_euler', n: 1 }, models: [name], nsfw: false, censor_nsfw: true, r2: true, allow_downgrade: true,
+  }, headers) })).json();
+  const at = Date.now();
+  let done = false;
+  try {
+    for (;;) {
+      await new Promise((resolve, reject) => { const t = setTimeout(resolve, FREE.look); signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true }); });
+      const c = await (await fetchBytes(`${FREE.horde}/generate/check/${encodeURIComponent(id)}`, { signal, headers })).json();
+      if (c.done) break;
+      if (c.faulted || c.is_possible === false) throw new HttpError(503, `No volunteer can make a picture with ${x.name} right now. Pick another one.`);
+      if (Date.now() - at > FREE.most) throw new HttpError(504, `The queue for ${x.name} is too long right now. Pick another one or try later.`);
+      const left = Math.ceil((c.wait_time || 0) / 60);
+      progress?.(c.processing ? 'Painting' : left > 1 ? `In line, about ${left} minutes` : 'In line, almost there');
+    }
+    const s = await (await fetchBytes(`${FREE.horde}/generate/status/${encodeURIComponent(id)}`, { signal, headers })).json();
+    done = true;
+    const g = s.generations?.[0];
+    if (!g || g.censored) throw new HttpError(502, 'The volunteers\' filter blocked this picture. Describe it differently.');
+    return /^https?:\/\//.test(g.img) ? bytesOf(await fetchBytes(g.img, { signal })) : Buffer.from(g.img, 'base64');
+  } finally {
+    if (!done) fetch(`${FREE.horde}/generate/status/${encodeURIComponent(id)}`, { method: 'DELETE', headers, signal: AbortSignal.timeout(8e3) }).catch(() => {});
+  }
+}
+
+/** Finds the picture in Google's answer, which is a list of steps with parts inside. */
+function pictureIn(j) {
+  if (!j || typeof j !== 'object') return null;
+  if (j.type === 'image' && typeof j.data === 'string') return j.data;
+  for (const v of Object.values(j)) { const hit = pictureIn(v); if (hit) return hit; }
+  return null;
+}
+
+/** Can this user make pictures with this model now? */
+export const pictureReady = (userId, x) => !x.provider || Boolean(keyFor(userId, x.provider));
+export const findPicture = async (id) => IMAGE_MODELS.find((q) => q.id === id) || (String(id).startsWith('openrouter:') ? (await openrouterImages()).find((q) => q.id === id) : undefined);
+
+export async function makeImage(userId, { prompt, model = 'free', shape = 'square' }, signal, { progress, temporary = false } = {}) {
   prompt = String(prompt || '').trim();
   if (!prompt) throw new HttpError(400, 'Describe the picture first.');
   if (prompt.length > 1500) throw new HttpError(400, 'Keep the description under 1,500 characters.');
-  const x = IMAGE_MODELS.find((q) => q.id === model) || (String(model).startsWith('openrouter:') && (await openrouterImages()).find((q) => q.id === model));
-  const s = SHAPES[shape];
+  const x = await findPicture(model);
+  const s = Object.hasOwn(SHAPES, shape) && SHAPES[shape];
   if (!x || !s) throw new HttpError(400, 'Pick an image model and shape.');
   const key = x.provider && keyFor(userId, x.provider);
   if (x.provider && !key) throw new HttpError(400, `Connect ${PROVIDERS[x.provider].name} in Settings to use ${x.name}.`);
   const name = model.slice(model.indexOf(':') + 1);
   let bytes;
-  if (model === 'free' || x.provider === 'pollinations') {
-    const [w, h] = model === 'free' ? s.free : s.big;
-    const q = new URLSearchParams({ width: w, height: h, seed: crypto.randomInt(1, 2 ** 31 - 1) });
-    if (model === 'free') {
-      const wait = freeReadyAt - Date.now();
-      if (wait > 0) throw new HttpError(429, `The free image service allows one picture every 45 seconds. Ready in ${Math.ceil(wait / 1000)} seconds.`);
-      freeReadyAt = Date.now() + FREE_WAIT;
-      try {
-        bytes = Buffer.from(await (await fetchBytes(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${q}&safe=true`, { signal, keyless: true })).arrayBuffer());
-      } catch (e) { if (e.wait) freeReadyAt = Date.now() + e.wait * 1000; else if (e.status && e.status !== 429) freeReadyAt = 0; throw e; }
-    } else {
-      q.set('model', name);
-      bytes = Buffer.from(await (await fetchBytes(`${PROVIDERS.pollinations.base}/image/${encodeURIComponent(prompt)}?${q}`, { signal, headers: { Authorization: `Bearer ${key}` } })).arrayBuffer());
+  if (model === 'free') {
+    const wait = freeReadyAt - Date.now();
+    if (wait > 0) throw Object.assign(new HttpError(429, `The free image service allows one picture every 45 seconds. Ready in ${Math.ceil(wait / 1000)} seconds.`), { wait: Math.ceil(wait / 1000) });
+    freeReadyAt = Date.now() + FREE.gap;
+    const q = new URLSearchParams({ width: s.free[0], height: s.free[1], seed: crypto.randomInt(1, 2 ** 31 - 1), safe: 'true' });
+    try { bytes = await bytesOf(await fetchBytes(`${FREE.quick}/prompt/${encodeURIComponent(prompt)}?${q}`, { signal, keyless: true })); } catch (e) {
+      if (e.wait) freeReadyAt = Date.now() + e.wait * 1000; else if (e.status && e.status !== 429) freeReadyAt = 0;
+      throw e;
     }
+  } else if (model.startsWith('horde:')) bytes = await horde(x, name, prompt, s.big, signal, progress);
+  else if (x.provider === 'pollinations') {
+    const q = new URLSearchParams({ width: s.big[0], height: s.big[1], seed: crypto.randomInt(1, 2 ** 31 - 1), model: name });
+    bytes = await bytesOf(await fetchBytes(`${PROVIDERS.pollinations.base}/image/${encodeURIComponent(prompt)}?${q}`, { signal, headers: { Authorization: `Bearer ${key}` } }));
+  } else if (x.provider === 'cloudflare') {
+    const [account, token] = key.split(/:(.*)/s);
+    const auth = { Authorization: `Bearer ${token}` };
+    let options = jsonPost({ prompt, steps: 4 }, auth);
+    if (x.form) {
+      const body = new FormData();
+      for (const [k, v] of Object.entries({ prompt, width: s.big[0], height: s.big[1] })) body.set(k, String(v));
+      options = { method: 'POST', headers: auth, body };
+    }
+    const j = await (await fetchBytes(`${PROVIDERS.cloudflare.base}/accounts/${account}/ai/run/${name}`, { signal, ...options })).json();
+    const data = j.result?.image || j.image;
+    if (!data) throw new HttpError(502, 'No picture came back. The request may have been declined.');
+    bytes = Buffer.from(data, 'base64');
+  } else if (x.provider === 'google') {
+    const j = await (await fetchBytes(PROVIDERS.google.base.replace(/\/openai$/, '/interactions'), { signal, google: true, ...jsonPost({
+      model: name, input: [{ type: 'text', text: prompt }], response_format: { type: 'image', mime_type: 'image/jpeg', aspect_ratio: s.ratio },
+    }, { 'x-goog-api-key': key, 'Api-Revision': '2026-05-20' }) })).json();
+    const data = pictureIn(j);
+    if (!data) throw new HttpError(502, 'No picture came back. The request may have been declined.');
+    bytes = Buffer.from(data, 'base64');
   } else {
-    const body = { model: name, prompt, ...(x.provider === 'openrouter' ? (x.ratios.includes(s.ratio) ? { aspect_ratio: s.ratio } : {}) : x.provider === 'google' ? { response_format: 'b64_json', n: 1 } : { size: s[x.provider] }) };
-    const j = await (await fetchBytes(`${PROVIDERS[x.provider].base}/images${x.provider === 'openrouter' ? '' : '/generations'}`, {
-      method: 'POST', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(body),
-    })).json();
+    const body = { model: name, prompt, ...(x.provider === 'openrouter' ? (x.ratios.includes(s.ratio) ? { aspect_ratio: s.ratio } : {}) : { size: s[x.provider] }) };
+    const j = await (await fetchBytes(`${PROVIDERS[x.provider].base}/images${x.provider === 'openrouter' ? '' : '/generations'}`, { signal, ...jsonPost(body, { Authorization: `Bearer ${key}` }) })).json();
     const d = j.data?.[0];
     if (d?.b64_json) bytes = Buffer.from(d.b64_json, 'base64');
-    else if (/^https:\/\//.test(d?.url || '')) bytes = Buffer.from(await (await fetchBytes(d.url, { signal })).arrayBuffer());
+    else if (/^https:\/\//.test(d?.url || '')) bytes = await bytesOf(await fetchBytes(d.url, { signal }));
     else throw new HttpError(502, 'No picture came back. The request may have been declined.');
   }
   const [mime, ext] = sniff(bytes);
   const file = `${crypto.randomUUID()}.${ext}`;
   fs.writeFileSync(path.join(IMAGE_DIR, file), bytes);
-  if (x.provider) countUse(userId, x.provider); else countUse(userId, 'pollinations');
-  const r = run('INSERT INTO images(user_id,prompt,model,width,height,file,mime,created) VALUES(?,?,?,?,?,?,?,?)', userId, prompt, x.name, 0, 0, file, mime, Date.now());
+  countUse(userId, x.provider || (model === 'free' ? 'pollinations' : 'horde'));
+  const r = run('INSERT INTO images(user_id,prompt,model,width,height,file,mime,created,temporary) VALUES(?,?,?,?,?,?,?,?,?)', userId, prompt, x.name, 0, 0, file, mime, Date.now(), temporary ? 1 : 0);
   return publicImage(get('SELECT * FROM images WHERE id=?', Number(r.lastInsertRowid)));
 }
 
 const publicImage = (r) => ({ id: r.id, prompt: r.prompt, model: r.model, created: r.created, url: `/api/images/${r.id}/file`, ext: r.file.split('.').pop() });
-export const listImages = (userId) => all('SELECT * FROM images WHERE user_id=? ORDER BY id DESC LIMIT 300', userId).map(publicImage);
+export const listImages = (userId) => all('SELECT * FROM images WHERE user_id=? AND temporary=0 ORDER BY id DESC LIMIT 300', userId).map(publicImage);
 export function imageFile(userId, id) {
   const r = get('SELECT * FROM images WHERE id=? AND user_id=?', id, userId);
   if (!r) throw new HttpError(404, 'Picture not found.');
@@ -105,3 +182,5 @@ export function deleteImage(userId, id) {
   run('DELETE FROM images WHERE id=?', id);
   fs.rmSync(path.join(IMAGE_DIR, r.file), { force: true });
 }
+// Pictures from temporary chats never outlive the time Sapphire was open.
+for (const r of all('SELECT id, user_id FROM images WHERE temporary=1')) deleteImage(r.user_id, r.id);

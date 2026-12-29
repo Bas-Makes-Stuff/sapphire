@@ -37,6 +37,8 @@ function inline(raw, sources) {
   s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, t, c) => hold(`<code>${esc(c.trim())}</code>`));
   s = s.replace(/!?\[([^\]\n]+)\]\((<[^>\n]+>|[^\s)]+)(?:\s+"[^"]*")?\)/g, (all, t, u) => {
     u = u.replace(/^<|>$/g, '');
+    // Links to Sapphire's own pages. They only open a page, whoever wrote them.
+    if (/^sapphire:[a-z]+(\/[a-z]+)?$/.test(u)) return hold(`<button type="button" class="go" data-go="${esc(u.slice(9))}">${esc(t)}</button>`);
     return safeUrl(u) ? hold(`<a href="${esc(u)}" target="_blank" rel="noreferrer">${esc(t)}</a>`) : all;
   });
   s = s.replace(/\bhttps?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?]/g, (u) => hold(`<a href="${esc(u)}" target="_blank" rel="noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</a>`));

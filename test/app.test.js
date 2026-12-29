@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 process.env.SAPPHIRE_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'sapphire-test-'));
 process.env.OLLAMA_URL = 'http://127.0.0.1:9';
-const { startMock, seen, behave } = await import('./mock.js');
+const { startMock, seen, behave, pictures, heard } = await import('./mock.js');
 const { start } = await import('../server/index.js');
 const { startChatGPT, useFakeClaude } = await import('./services.js');
 const { db } = await import('../server/db.js');
@@ -285,10 +285,10 @@ test('Fusion asks several AIs, merges, and researches first', async () => {
   seen.length = 0;
   const ev = await ask(c, { text: 'Worth fixing an old laptop?', web: true, effort: 'high' });
   const panel = ev.find((e) => e.type === 'panel').data;
-  assert.equal(panel.length, 3);
-  assert.equal(seen.length, 3);
-  assert.equal(new Set(panel.map((p) => p.id.replace('writer ', '').split(':')[0])).size, 3, 'three different companies');
-  assert.equal(ev.filter((e) => e.type === 'panelist' && e.data.state === 'done').length, 3);
+  const free = (await c('GET', '/api/models')).json.models.filter((x) => x.ready && x.free);
+  assert.ok(free.length >= 5, String(free.length));
+  assert.deepEqual(panel.map((p) => p.id.replace('writer ', '')).sort(), free.map((x) => x.id).sort(), 'every free model of the connected services takes part');
+  assert.equal(seen.length, panel.length, 'and none is asked twice');
   assert.equal(ev.find((e) => e.type === 'sources').data.length, 2);
   assert.match(textOf(ev), /Yes, if the repair/);
   const order = ev.map((e) => e.type);
@@ -298,7 +298,29 @@ test('Fusion asks several AIs, merges, and researches first', async () => {
   assert.ok(seen.at(-1).messages.some((m) => String(m.content).includes('<draft n="2">')));
   const chat = (await c('GET', `/api/chats/${ev[0].data.id}`)).json;
   assert.equal(chat.messages.length, 2);
-  assert.equal(chat.messages[1].panel.length, 3);
+  assert.equal(chat.messages[1].panel.length, panel.length);
+
+  await c('PATCH', '/api/prefs', { crowd: 'three' });
+  const three = (await ask(c, { text: 'Worth fixing an old laptop?' })).find((e) => e.type === 'panel').data;
+  assert.equal(new Set(three.map((p) => p.id.replace('writer ', '').split(':')[0])).size, 3, 'three different companies');
+  assert.equal(three.length, 3);
+});
+
+test('new models of a connected key join by themselves, and only free ones are used unasked', async () => {
+  const c = await fresh();
+  const { gemini } = behave;
+  behave.gemini = [...gemini, 'gemini-5-flash', 'gemini-5-ultra', 'gemma-4-31b-it', 'gemini-5-flash-image', 'gemini-embedding-3', 'gemini-5-flash-tts', 'gemini-nano-banana-3', 'gemini-3.5-transcribe', 'gemini-robotics-2'];
+  await c('PUT', '/api/keys/google', { key: 'test-key-1234' });
+  const mine = (await c('GET', '/api/models')).json.models.filter((x) => x.provider === 'google' && x.ready);
+  assert.deepEqual(mine.map((x) => x.model).sort(), ['gemini-3.8-flash', 'gemini-5-flash', 'gemini-5-ultra', 'gemini-helium', 'gemma-4-31b-it']);
+  assert.deepEqual(mine.filter((x) => !x.free).map((x) => x.name), ['Gemini 5 Ultra']);
+  seen.length = 0;
+  await ask(c, { text: 'Worth fixing an old laptop?' });
+  assert.ok(seen.some((b) => b.model === 'gemini-5-flash') && !seen.some((b) => b.model === 'gemini-5-ultra'), 'a paid one is never asked without the user');
+  await c('PATCH', '/api/prefs', { panel: ['google:gemini-5-ultra', 'google:gemini-helium'] });
+  await ask(c, { text: 'Worth fixing an old laptop?' });
+  assert.ok(seen.some((b) => b.model === 'gemini-5-ultra'), 'unless the user picks it');
+  behave.gemini = gemini;
 });
 
 test('a model that hits its limit is swapped for another free one, never a paid one', async () => {
@@ -457,7 +479,9 @@ test('Fusion uses connected plans unless that is switched off', async () => {
   await c('POST', '/api/plans/claude', {});
   for (const p of ['google', 'groq']) await c('PUT', `/api/keys/${p}`, { key: 'test-key-1234' });
   const makers = async () => (await ask(c, { text: 'Which ferns do well in shade?' })).find((e) => e.type === 'panel').data.map((p) => p.id.replace('writer ', '').split(':')[0]).sort();
-  assert.deepEqual(await makers(), ['chatgpt', 'claudeplan', 'google']);
+  const all = await makers();
+  assert.deepEqual([...new Set(all)], ['chatgpt', 'claudeplan', 'google', 'groq']);
+  assert.equal(all.filter((p) => ['chatgpt', 'claudeplan'].includes(p)).length, 2, 'one of each plan');
   await c('PATCH', '/api/prefs', { plans: false });
   assert.ok(!(await makers()).some((p) => ['chatgpt', 'claudeplan'].includes(p)));
 });
@@ -580,7 +604,7 @@ test('the same AI offered by two services is asked once', async () => {
   const c = await fresh({ open: 'all' });
   await c('PUT', '/api/keys/openrouter', { key: 'test-key-1234' });
   const names = (await ask(c, { text: 'Which ferns do well in shade?' })).find((e) => e.type === 'panel').data.map((p) => p.id.split('/').pop());
-  assert.equal(new Set(names).size, 3, names.join());
+  assert.ok(names.length >= 3 && new Set(names).size === names.length, names.join());
 });
 
 test('updates: only the exact file GitHub published is used', async () => {
@@ -665,6 +689,162 @@ test('a public copy leaves the Claude plan out', async () => {
   assert.ok(!m.providers.some((p) => p.id === 'claudeplan') && !m.models.some((x) => x.provider === 'claudeplan'));
   assert.equal((await c('POST', '/api/plans/claude', {})).status, 404);
   BUILD.public = false;
+});
+
+test('asking for a picture is told apart from asking about one', async () => {
+  const { pictureWish, takePicture } = await import('../server/pictures.js');
+  for (const [text, wish] of [
+    ['make me an image of a red fox', 'a red fox'], ['Can you like make me an image of a dragon?', 'a dragon'], ['Draw a cat with a hat', 'a cat with a hat'], ['please generate a picture of a lake at night', 'a lake at night'],
+    ['maak een plaatje van een kat', 'een kat'], ['I want a picture of a dog on a skateboard', 'a dog on a skateboard'], ['create an image: sunset over the sea', 'sunset over the sea'],
+    ['generate a minimalist logo for a bakery', 'minimalist logo for a bakery'], ['show me a photo of the moon', 'the moon'],
+  ]) assert.equal(pictureWish(text), wish, text);
+  for (const text of ['How do I make a picture of my screen?', 'What makes a good photo?', 'make a chart of my sales', 'make me a docker image', 'draw a conclusion from this', 'make an image', 'I need a photo editor for Windows', 'show me how to resize an image in css', 'show me the big picture of inflation', 'draw up a contract', 'sketch a plan for my week', 'write a story about a picture', 'make an svg icon of a star', 'hello', '']) assert.equal(pictureWish(text), null, text);
+  assert.deepEqual(takePicture('Sure.\n<picture>A blue fox</picture>'), { wish: 'A blue fox', text: 'Sure.' });
+  assert.equal(takePicture('No picture here.'), null);
+});
+
+test('a picture asked for in a chat is made there, with the same words', async () => {
+  const c = await fresh({ open: 'all' });
+  pictures.length = seen.length = 0;
+  const ev = await ask(c, { text: 'make me an image of a red fox', web: true });
+  const end = ev.at(-1).data;
+  assert.equal(end.error, undefined);
+  assert.deepEqual(pictures.map((p) => [p.by, p.prompt]), [['quick', 'a red fox']]);
+  assert.equal(seen.length, 0, 'no chat AI is needed');
+  assert.equal(end.pictures[0].prompt, 'a red fox');
+  assert.equal((await c('GET', end.pictures[0].url)).headers.get('content-type'), 'image/png');
+  assert.equal((await c('GET', '/api/images')).json.length, 1, 'also in Images');
+
+  // A follow-up goes through the AI, which knows about the first picture. The 45 second limit is waited out.
+  behave.say = '<picture>A blue fox</picture>';
+  const more = await ask(c, { chatId: ev[0].data.id, text: 'now make it blue', model: 'auto' });
+  behave.say = null;
+  assert.ok(seen[0].messages.some((m) => String(m.content).includes('[You made this picture: a red fox]')));
+  assert.equal(pictures.at(-1).prompt, 'A blue fox');
+  assert.equal(more.at(-1).data.content, '');
+  assert.equal(more.at(-1).data.pictures.length, 1);
+  assert.ok(more.some((e) => e.type === 'stage' && /every 45 seconds/.test(e.data.label)));
+
+  // The picture AI from Images is used, and a paid one only when the user's own words ask for it.
+  await c('PUT', '/api/keys/google', { key: 'test-key-1234' });
+  await c('PATCH', '/api/prefs', { imageModel: 'google:gemini-nano-banana-3', shape: 'wide' });
+  await ask(c, { text: 'draw a small boat' });
+  const p = pictures.at(-1);
+  assert.deepEqual([p.by, p.model, p.key, p.response_format.aspect_ratio], ['google', 'gemini-nano-banana-3', 'test-key-1234', '3:2']);
+  behave.say = '<picture>A big boat</picture>';
+  await ask(c, { text: 'something with a boat please', model: 'auto' });
+  behave.say = null;
+  assert.equal(pictures.at(-1).by, 'quick', 'an AI never spends money');
+  behave.down.add('banana');
+  const paid = (await ask(c, { text: 'draw a small boat' })).at(-1).data;
+  assert.match((await c('POST', '/api/images', { prompt: 'x', model: 'google:gemini-nano-banana-3' })).json.error, /Google charges for Nano Banana/);
+  behave.down.clear();
+  assert.equal(paid.error, undefined);
+  assert.match(paid.notes[0], /Nano Banana 3 couldn't/);
+});
+
+test('pictures from a temporary chat are in no list and go with the chat', async () => {
+  const c = await fresh({ open: 'all' });
+  const ev = await ask(c, { text: 'draw a red kite', temporary: true });
+  const [p] = ev.at(-1).data.pictures;
+  assert.equal((await c('GET', '/api/images')).json.length, 0);
+  assert.equal((await c('GET', p.url)).status, 200);
+  await c('DELETE', `/api/chats/${ev[0].data.id}`);
+  assert.equal((await c('GET', p.url)).status, 404);
+});
+
+test('Images: volunteers, Cloudflare and stopping', async () => {
+  const c = await fresh();
+  const horde = 'horde:Z-Image-Turbo';
+  assert.equal((await c('POST', '/api/images', { prompt: 'a gem', model: horde, shape: 'tall' })).status, 200);
+  const sent = pictures.at(-1);
+  assert.deepEqual([sent.models, sent.params.width, sent.params.height, sent.nsfw, sent.censor_nsfw], [['Z-Image-Turbo'], 832, 1216, false, true]);
+  behave.horde.stuck = true;
+  const before = behave.horde.gone;
+  const stop = new AbortController();
+  const cookie = (await fetch(app.open, { redirect: 'manual' })).headers.get('set-cookie').split(';')[0];
+  const going = fetch(`${app.url}/api/images`, { method: 'POST', signal: stop.signal, headers: { Origin: app.url, 'Content-Type': 'application/json', cookie }, body: JSON.stringify({ prompt: 'a gem', model: horde }) }).catch(() => 'stopped');
+  await new Promise((r) => { setTimeout(r, 150); });
+  assert.match((await c('GET', '/api/images/progress')).json.text, /about 3 minutes/);
+  stop.abort();
+  assert.equal(await going, 'stopped');
+  await new Promise((r) => { setTimeout(r, 150); });
+  behave.horde.stuck = false;
+  assert.equal(behave.horde.gone, before + 1, 'a stopped request is taken back');
+
+  assert.equal((await c('PUT', '/api/keys/cloudflare', { key: 'just-one-thing-here' })).status, 400);
+  const id = 'ab'.repeat(16);
+  assert.equal((await c('PUT', '/api/keys/cloudflare', { key: `${id}:${'x'.repeat(40)}` })).status, 400, 'a wrong token is refused');
+  assert.equal((await c('PUT', '/api/keys/cloudflare', { key: `${id}:${'t'.repeat(40)}` })).status, 200);
+  assert.equal((await c('POST', '/api/images', { prompt: 'a gem', model: 'cloudflare:@cf/black-forest-labs/flux-2-klein-4b', shape: 'wide' })).status, 200);
+  const cf = pictures.at(-1);
+  assert.match(cf.type, /^multipart\/form-data/);
+  assert.ok(cf.url.endsWith(`/accounts/${id}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`));
+  assert.match(cf.body, /name="width"\r\n\r\n1216/);
+  assert.equal((await c('POST', '/api/images', { prompt: 'a gem', model: 'cloudflare:@cf/black-forest-labs/flux-1-schnell' })).status, 200);
+  const list = (await c('GET', '/api/models')).json.images;
+  assert.ok(list.filter((x) => /Banana/.test(x.name)).every((x) => !x.free && !x.ready), 'Nano Banana is not shown as free');
+});
+
+test('dictation uses who is connected and keeps nothing', async () => {
+  const audio = Buffer.concat([Buffer.from('RIFF\0\0\0\0WAVEfmt ', 'latin1'), Buffer.alloc(64)]).toString('base64');
+  const c = await fresh();
+  assert.equal((await c('GET', '/api/models')).json.voice, null);
+  assert.equal((await c('POST', '/api/transcribe', { audio })).status, 409);
+  await c('PUT', '/api/keys/google', { key: 'test-key-1234' });
+  heard.length = seen.length = 0;
+  assert.equal((await c('POST', '/api/transcribe', { audio })).json.text, 'Hello from the microphone.');
+  assert.deepEqual(heard, [{ by: 'google', model: 'gemini-3.5-flash-lite', format: 'wav' }]);
+  await c('PUT', '/api/keys/groq', { key: 'test-key-1234' });
+  assert.equal((await c('GET', '/api/models')).json.voice.id, 'groq');
+  await c('POST', '/api/transcribe', { audio });
+  assert.deepEqual(heard.at(-1), { by: 'groq', wav: true, model: 'whisper-large-v3-turbo' });
+  behave.down.add('groq-ear');
+  assert.equal((await c('POST', '/api/transcribe', { audio })).json.text, 'Hello from the microphone.', 'the next one takes over');
+  behave.down.clear();
+  assert.equal(heard.at(-1).by, 'google');
+  behave.heard = '[silence]';
+  assert.equal((await c('POST', '/api/transcribe', { audio })).json.text, '');
+  behave.heard = 'Hello from the microphone.';
+  assert.equal((await c('POST', '/api/transcribe', { audio: 'bm90IHNvdW5k' })).status, 400);
+  const free = await fresh({ open: 'all' });
+  assert.equal((await free('GET', '/api/models')).json.voice.id, 'kilo', 'works without an account');
+  assert.equal((await free('POST', '/api/transcribe', { audio })).json.text, 'Hello from the microphone.');
+});
+
+test('every AI knows how Sapphire works', async () => {
+  const c = await fresh({ open: 'all' });
+  await c('PUT', '/api/keys/google', { key: 'test-key-SECRET9' });
+  seen.length = 0;
+  const ev = await ask(c, { text: 'How do I connect Groq to Sapphire?', web: true });
+  assert.equal(seen.length, 1, 'one AI is enough for this');
+  assert.ok(!ev.some((e) => e.type === 'sources'), 'and the web is not needed');
+  const sys = seen[0].messages[0].content;
+  assert.match(sys, /<app_guide>[\s\S]*sapphire:connect\/groq[\s\S]*<app_now>\nSapphire \d+\.\d+\.\d+ on /);
+  assert.match(sys, /Connected: .*Google Gemini \(2 models\)/);
+  assert.ok(!sys.includes('SECRET') && !sys.includes('RET9'), 'no part of a key');
+  await ask(c, { chatId: ev[0].data.id, text: 'and where is that?' });
+  assert.match(seen.at(-1).messages[0].content, /<app_guide>/, 'a short follow-up keeps the guide');
+  await ask(c, { text: 'Which ferns do well in shade?' });
+  const other = seen.at(-1).messages[0].content;
+  assert.ok(!other.includes('<app_guide>') && other.includes('sapphire:settings/models'), 'other questions only get the short map');
+
+  const { aboutApp } = await import('../server/guide.js');
+  for (const t of ['What can Sapphire do?', 'How do I connect Gemini to Sapphire?', 'how does fusion mode work', 'Where can I change the master prompt in sapphire?']) assert.equal(aboutApp(t), 2, t);
+  for (const t of ['where do I put my api key', 'hoe zet ik de donkere modus aan', 'how do I turn off memory here', 'how does fusion work']) assert.equal(aboutApp(t), 1, t);
+  for (const t of ['What is a sapphire gem worth?', 'How does nuclear fusion work?', 'Best laptop under 500?', 'How do I make a cake?']) assert.equal(aboutApp(t), 0, t);
+});
+
+test('the guide only names pages that exist', async () => {
+  const { MAP, guideFor } = await import('../server/guide.js');
+  const { PROVIDERS } = await import('../server/providers.js');
+  const settings = fs.readFileSync(fileURLToPath(new URL('../public/settings.js', import.meta.url)), 'utf8');
+  const tabs = /^const TABS = \{([\s\S]*?)\};/m.exec(settings)[1];
+  const links = [...(MAP + guideFor('', 1e6)).matchAll(/\(sapphire:([a-z]+)(?:\/([a-z]+))?\)/g)];
+  assert.ok(links.length > 15);
+  for (const [, page, part] of links) assert.ok(page === 'settings' ? new RegExp(`\\b${part}:`).test(tabs) : page === 'connect' ? PROVIDERS[part] : page === 'images', `${page}/${part}`);
+  assert.match(markdown('Open [AI models](sapphire:settings/models).'), /<button type="button" class="go" data-go="settings\/models">AI models<\/button>/);
+  assert.ok(!markdown('[x](sapphire:settings/models?key=1)').includes('data-go'));
 });
 
 test('unsafe file paths are dropped', () => {

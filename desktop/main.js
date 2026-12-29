@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, Menu, shell, dialog, session } from 'electron';
+import { app, BrowserWindow, Menu, shell, dialog, session, systemPreferences } from 'electron';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
@@ -30,8 +30,14 @@ async function launch() {
 
   // The app needs the clipboard for its copy buttons, and to pick up a key the user just copied while connecting an AI.
   const allowed = (wc, permission) => ['clipboard-sanitized-write', 'clipboard-read'].includes(permission) && wc?.getURL().startsWith(home);
-  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(allowed(wc, permission)));
-  session.defaultSession.setPermissionCheckHandler((wc, permission) => allowed(wc, permission));
+  // The microphone is for dictation: only for Sapphire's own page, never for an app shown in the preview, and never the camera.
+  const own = (wc, d) => d?.isMainFrame && wc?.getURL().startsWith(home) && (d.requestingUrl || home).startsWith(home);
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done, d) => {
+    if (permission !== 'media') { done(allowed(wc, permission)); return; }
+    if (!own(wc, d) || d.mediaTypes?.length !== 1 || d.mediaTypes[0] !== 'audio') { done(false); return; }
+    if (mac) systemPreferences.askForMediaAccess('microphone').then(done, () => done(false)); else done(true);
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, d) => (permission === 'media' ? Boolean(own(wc, d)) && d.mediaType !== 'video' : allowed(wc, permission)));
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(mac ? [{ role: 'appMenu' }] : []),

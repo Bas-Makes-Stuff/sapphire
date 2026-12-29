@@ -4,12 +4,13 @@ import { welcome } from './welcome.js';
 import { openSettings, saving } from './settings.js';
 import { connect } from './connect.js';
 import { updateSpot } from './update.js';
+import { dictate, voiceBar, dictating, cancelVoice } from './voice.js';
 
 const app = document.getElementById('app');
 export const S = {
   user: null, info: {}, models: [], providers: [], imageModels: [], chats: [], query: '',
   view: 'home', mode: 'chat', chat: null, draft: '', pics: [], live: new Map(),
-  model: 'fusion', effort: 'auto', web: true, images: [], imageModel: 'free', shape: 'square', making: 0,
+  model: 'fusion', effort: 'auto', web: true, images: [], imageModel: 'free', shape: 'square', making: 0, voice: null,
   tab: 'preview', file: null, previewUrl: null, previewError: null, showTalk: true,
   projects: [], project: null, tabs: [], known: new Map(), drafts: new Map(), temp: false, temps: new Map(),
 };
@@ -47,6 +48,8 @@ export async function loadModels() {
   S.models = r.models;
   S.providers = r.providers;
   S.imageModels = r.images;
+  S.voice = r.voice;
+  if (!S.imageModels.some((x) => x.id === S.imageModel && x.ready)) S.imageModel = 'free';
   if (!['fusion', 'auto'].includes(S.model) && !S.models.some((x) => x.id === S.model && x.ready)) S.model = 'fusion';
 }
 const loadChats = async () => { gotChats(await call('GET', `chats${S.query ? `?q=${encodeURIComponent(S.query)}` : ''}`)); drawChats(); drawTop(); };
@@ -71,7 +74,7 @@ async function boot() {
 export async function enter(user) {
   S.user = user;
   const p = prefs();
-  Object.assign(S, { model: p.model || 'fusion', effort: p.effort || 'auto', web: p.web !== false, mode: p.startMode || 'chat', view: p.startMode === 'images' ? 'images' : 'home', chat: null, project: null, draft: '', pics: [], query: '' });
+  Object.assign(S, { model: p.model || 'fusion', effort: p.effort || 'auto', web: p.web !== false, imageModel: p.imageModel || 'free', shape: p.shape || 'square', mode: p.startMode || 'chat', view: p.startMode === 'images' ? 'images' : 'home', chat: null, project: null, draft: '', pics: [], query: '' });
   applyLook();
   await Promise.all([loadModels(), call('GET', 'chats').then(gotChats), loadProjects(), call('GET', 'images').then((x) => { S.images = x; })]);
   // The tabs that were open last time come back.
@@ -276,7 +279,7 @@ function tabStrip() {
 
 /* Every page keeps its own unsent text, so switching tabs loses nothing. */
 const place = () => (S.view === 'chat' ? `chat ${S.chat.id}` : S.view === 'project' ? `project ${S.project}` : S.view);
-const leave = () => { S.drafts.set(place(), { draft: S.draft, pics: S.pics }); };
+const leave = () => { cancelVoice(); S.drafts.set(place(), { draft: S.draft, pics: S.pics }); };
 const arrive = () => { Object.assign(S, S.drafts.get(place()) || { draft: '', pics: [] }); };
 
 export function goHome(mode) {
@@ -363,7 +366,7 @@ const modeBar = () => glide(h('div.modes', { role: 'group', 'aria-label': 'Mode'
 const keepDraft = () => { const t = composerEl?.querySelector('textarea'); if (t) S.draft = t.value; };
 
 const HOME = {
-  chat: { text: 'Researched first. Checked by several AIs. One best answer.', ideas: ['Is it worth fixing a 6 year old laptop?', 'Explain inflation in three sentences', 'Write a polite reply saying no'] },
+  chat: { text: 'Researched first. Checked by several AIs. One best answer.', ideas: ['Is it worth fixing a 6 year old laptop?', 'Make a picture of a fox in the snow', 'What can Sapphire do?'] },
   research: { text: 'A report from many sources, with links to each one.', ideas: ['Compare heat pumps and gas boilers', 'What is known about creatine?', 'How do solid-state batteries work?'] },
   build: { text: 'Describe an app or script and watch it run next to the chat.', ideas: ['A habit tracker with streaks', 'A snake game with levels', 'A script that sorts my downloads'] },
 };
@@ -419,15 +422,16 @@ function drawComposer() {
   const pick = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, hidden: true, onchange: () => addPics([...pick.files]) });
   const fused = S.model === 'fusion';
   const mode = S.view === 'chat' ? S.chat.mode : S.mode;
+  composerEl.classList.toggle('listening', dictating());
   composerEl.replaceChildren(...[
     S.pics.length && h('div.thumbs', S.pics.map((p, i) => h('div.thumb', h('img', { src: p, alt: 'Attached picture' }), h('button', { type: 'button', 'aria-label': 'Remove picture', onclick: () => { S.pics.splice(i, 1); drawComposer(); } }, icon('x'))))),
     ta,
-    h('div.tools', pick,
+    voiceBar() || h('div.tools', pick,
       h('button.icon-btn', { type: 'button', 'aria-label': 'Add a picture', title: 'Add a picture', onclick: () => pick.click() }, icon('clip')),
       mode === 'research' ? null : h('button.pill', { type: 'button', 'aria-pressed': String(S.web), title: 'Look things up online before answering', onclick: () => { S.web = !S.web; savePrefs({ web: S.web }); drawComposer(); } }, icon('pickaxe'), h('span', 'Research')),
       h('span.grow'),
       h('button.pill', { type: 'button', 'aria-haspopup': 'dialog', title: 'Choose a model and effort', onclick: (e) => pickModel(e.currentTarget) }, fused ? h('img', { src: '/icon-192.png', alt: '' }) : S.model === 'auto' ? icon('bolt') : null, h('span', fused ? 'Fusion' : S.model === 'auto' ? 'Best free' : modelNow()?.name || 'Choose a model'), S.effort === 'auto' ? null : h('em', EFFORTS[S.effort]), icon('down')),
-      send),
+      micButton(), send),
     usesChatGPT() && h('p.plan-line', 'Using ChatGPT plan', h('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer' }, 'Manage usage'))].filter(Boolean));
   composerEl.ondragover = (e) => { e.preventDefault(); composerEl.classList.add('drop'); };
   composerEl.ondragleave = () => composerEl.classList.remove('drop');
@@ -435,6 +439,22 @@ function drawComposer() {
   fit();
   sync();
   if (hadFocus || (S.view !== 'images' && !live && !document.querySelector('dialog[open]') && !openPicker())) { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); }
+}
+
+const micButton = () => h('button.icon-btn', { type: 'button', 'aria-label': 'Dictate', title: S.info.platform === 'darwin' ? 'Dictate (⌘D)' : 'Dictate (Ctrl+D)', onclick: speak }, icon('mic'));
+/** Listens, and adds what was said to the message box it started in, also when another page is open by then. */
+function speak() {
+  const from = place();
+  const join = (old, text) => (old.trim() ? `${old.trimEnd()} ${text}` : text);
+  dictate({
+    insert: (text) => {
+      if (place() === from) { S.draft = join(S.draft, text); return; }
+      const d = S.drafts.get(from) || { draft: '', pics: [] };
+      S.drafts.set(from, { ...d, draft: join(d.draft, text) });
+      toast('Your dictation is in the message box where you started.', 5000);
+    },
+    redraw: () => { if (S.view === 'images') drawStudio(); else drawComposer(); },
+  });
 }
 
 async function addPics(files) {
@@ -561,7 +581,7 @@ async function run(live, body) {
     sources: (d) => { msg.sources = d; }, panel: (d) => { msg.panel = d; }, model: (d) => { msg.model = d.name; },
     panelist: (d) => { msg.panel = msg.panel.map((x) => (x.id === d.id ? { ...x, ...d } : x)); },
     text: (d) => { msg.content += d; }, think: (d) => { msg.think = (msg.think || '') + d; },
-    done: (d) => Object.assign(msg, d, { live: false }),
+    done: (d) => { Object.assign(msg, d, { live: false }); if (d.pictures && !chat.temporary) S.images.unshift(...d.pictures.map((x) => ({ ...x }))); },
   };
   try {
     const res = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: live.stop.signal });
@@ -618,7 +638,8 @@ function rise(m, key, el, delay = 0) {
   if (age < 420) { el.classList.add('in'); el.style.animationDelay = `${-Math.round(age)}ms`; }
   return el;
 }
-const userMsg = (m) => rise(m, 'all', h('div.msg.user', m.images?.length ? h('div.pics', m.images.map((s) => h('img', { src: s, alt: 'Attached picture' }))) : null, h('div.bubble', m.content)));
+const userMsg = (m) => rise(m, 'all', h('div.msg.user', m.images?.length ? h('div.pics', m.images.map((s) => h('img', { src: s, alt: 'Attached picture' }))) : null, h('div.bubble', m.content),
+  h('div.foot', h('button.icon-btn', { type: 'button', title: 'Copy', 'aria-label': 'Copy your message', onclick: () => copy(m.content) }, icon('copy')))));
 
 function updateLive(msg, final) {
   const at = S.chat.messages.indexOf(msg);
@@ -644,18 +665,32 @@ function splitBuild(text) {
   return { prose: prose.trim(), files };
 }
 
+/** An answer without the note an AI writes to have a picture made, also while that note is still arriving. */
+const plain = (t) => t.replace(/<picture>[\s\S]*?(<\/picture>|$)/gi, '').replace(/<(p(i(c(t(u(r(e)?)?)?)?)?)?)?$/i, '').trim();
+/** A picture made in the chat, with what you can do with it. */
+function chatPicture(p) {
+  const img = h('img', { src: p.url, alt: p.prompt, onerror: () => fig.replaceChildren(h('p.hint', 'This picture was deleted.')) });
+  const fig = h('figure.made', h('button.see', { type: 'button', 'aria-label': 'View large', onclick: () => viewShot(p) }, img),
+    h('figcaption', h('a.btn.small', { href: p.url, download: `sapphire-${p.id}.${p.ext}` }, icon('save'), 'Save'),
+      h('button.btn.small', { type: 'button', title: 'Choose another picture AI or shape with the same description', onclick: () => { goHome('images'); S.draft = p.prompt; drawMain(); } }, icon('image'), 'Open in Images')));
+  return fig;
+}
+
 function aiMsg(m) {
   const el = h('div.msg.ai');
+  const said = S.chat.mode === 'chat' && m.content ? plain(m.content) : m.content;
   const again = () => updateLive(m, true);
   const work = [];
   const steps = m.live || m.steps?.length ? (m.steps || []) : [];
   const research = steps.find((s) => s.id === 'research') || (m.queries && { id: 'research', done: true, label: m.sources ? `Read ${m.sources.length} sources` : 'Nothing useful found online', queries: m.queries });
   const step = (s) => rise(m, s.id, h('div.step', s.done || !m.live ? rise(m, `${s.id} done`, icon('check')) : spin(), h('span', s.done || !m.live ? null : { class: 'busy', style: phase(1800) }, s.label), s.id === 'research' && s.queries?.length ? s.queries.map((q, i) => rise(m, `q${q}`, h('span.query', q), i * 50)) : null));
   // While it works, the gem breathes above the steps.
-  if (m.live && !m.content) work.push(h('img.gem-live', { src: '/icon-192.png', alt: 'Working', style: phase(2400) }));
+  if (m.live && !said) work.push(h('img.gem-live', { src: '/icon-192.png', alt: 'Working', style: phase(2400) }));
   if (research) work.push(step(research));
   const wait = steps.find((s) => s.id === 'wait');
   if (wait && !wait.done && m.live) work.push(step(wait));
+  const paint = steps.find((s) => s.id === 'picture');
+  if (paint && !paint.done && m.live) work.push(step(paint));
   if (m.panel?.length) {
     const good = m.panel.filter((p) => p.text).length;
     // The strongest AI writes no draft: it combines the others with its own answer.
@@ -665,25 +700,26 @@ function aiMsg(m) {
     work.push(step({ id: 'panel', label, done: !m.panel.some((p) => p.state === 'working') }));
     work.push(h('div.panelists', m.panel.map((p, i) => rise(m, p.id, h(`button${p.error ? '.bad' : ''}`, { type: 'button', disabled: !p.text && !p.error, 'data-key': p.id, 'aria-expanded': String(m.openDraft === p.id), title: p.text ? `See what ${p.name} said` : p.error || (p.writer ? `${p.name} writes the final answer` : p.name), onclick: () => { m.openDraft = m.openDraft === p.id ? null : p.id; m.draftNow = m.openDraft; again(); m.draftNow = null; } }, p.text || (p.writer && p.state === 'done') ? rise(m, `${p.id} done`, icon('check')) : p.writer && m.live && p.state === 'waiting' ? icon('pen') : p.error ? icon('x') : m.live ? spin() : icon('x'), h('span', p.name)), i * 70))));
     const d = m.panel.find((p) => p.id === m.openDraft);
-    if (d) work.push(h(`div.draft.md${m.draftNow === d.id ? '.in' : ''}`, { 'data-id': d.id, html: d.text ? markdown(d.text, m.sources) : '' }, d.text ? null : d.error));
+    if (d) work.push(h(`div.draft.md${m.draftNow === d.id ? '.in' : ''}`, { 'data-id': d.id, html: d.text ? markdown(plain(d.text) || 'Described a picture.', m.sources) : '' }, d.text ? null : d.error));
   }
   const write = steps.find((s) => s.id === 'write');
-  if (write && m.live && !m.content) work.push(step(write));
+  if (write && m.live && !said && !paint) work.push(step(write));
   if (work.length) el.append(h('div.work', work));
   if (m.think) el.append(h('details.think', { open: m.openThink, ontoggle: (e) => { m.openThink = e.currentTarget.open; } }, h('summary', m.live && !m.content ? 'Thinking…' : 'Thought process'), h('div', m.think)));
 
   if (m.content) {
-    const build = S.chat.mode === 'build' ? splitBuild(m.content) : { prose: m.content, files: [] };
+    const build = S.chat.mode === 'build' ? splitBuild(m.content) : { prose: said, files: [] };
     if (build.prose) el.append(rise(m, 'answer', h(`div.md${m.live ? '.typing' : ''}`, { style: m.live ? `--p:-${Math.round(performance.now() % 1000)}ms` : null, html: markdown(build.prose, m.sources) })));
     if (build.files.length) {
       el.append(h('div.files', build.files.map((f) => rise(m, f.path, h('button.file-card', { type: 'button', disabled: f.gone || (f.open && m.live), onclick: () => { Object.assign(S, { tab: 'code', file: f.path, showTalk: false }); bodyEl.classList.remove('show-talk'); drawTop(); drawSpace(); } },
         f.open && m.live ? spin() : icon(f.gone ? 'trash' : 'file'), h('b', f.path), h('small', f.gone ? 'Removed' : f.open ? (m.live ? `Writing, ${f.lines} lines` : 'Not finished') : `${f.lines} lines`))))));
     }
   }
+  if (m.pictures) for (const p of m.pictures) el.append(rise(m, p.url, chatPicture(p)));
   if (m.sources?.length && !m.live) el.append(h('div.sources', { 'aria-label': 'Sources' }, m.sources.slice(0, m.allSources ? 99 : 6).map((s, i) => rise(m, s.url, h('a', { href: s.url, target: '_blank', rel: 'noreferrer', title: s.url }, h('span.cite', String(i + 1)), h('span', s.title)), i * 40)),
     m.sources.length > 6 && !m.allSources ? h('button.btn.small', { type: 'button', onclick: () => { m.allSources = true; again(); } }, `${m.sources.length - 6} more`) : null));
   if (m.error) el.append(h('div.problem', { role: 'alert' }, h('span', m.error), /limit on your ChatGPT plan/.test(m.error) ? h('a.btn.small.main', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer' }, 'Manage usage') : null, m.need ? h('button.btn.small.main', { type: 'button', onclick: () => connect(m.need, { then: () => submit(true) }) }, 'Connect') : null, h('button.btn.small', { type: 'button', onclick: () => submit(true) }, 'Try again')));
-  if (!m.live && (m.content || m.stopped)) {
+  if (!m.live && (m.content || m.stopped || m.pictures)) {
     const last = S.chat.messages.at(-1) === m;
     const by = [m.model, m.ms && `${(m.ms / 1000).toFixed(m.ms < 1e4 ? 1 : 0)} s`, m.cost && `$${m.cost < 0.01 ? m.cost.toFixed(4) : m.cost.toFixed(2)}`, m.stopped && 'Stopped', ...(m.notes || [])].filter(Boolean).join(' · ');
     el.append(rise(m, 'foot', h('div.foot', m.content ? h('button.icon-btn', { type: 'button', title: 'Copy', 'aria-label': 'Copy answer', onclick: () => copy(m.content) }, icon('copy')) : null,
@@ -696,7 +732,15 @@ function aiMsg(m) {
 addEventListener('click', (e) => {
   const b = e.target.closest?.('[data-copy-code]');
   if (b) copy(b.closest('.code').querySelector('pre').textContent);
+  const go = e.target.closest?.('[data-go]')?.dataset.go;
+  if (go) openPage(go);
 });
+/** Opens a page of Sapphire from a link in an answer. */
+function openPage(to) {
+  const [page, part] = to.split('/');
+  if (page === 'settings') openSettings(part);
+  else if (page === 'connect' && S.providers.some((p) => p.id === part)) { if (S.providers.find((p) => p.id === part).connected) openSettings('models'); else connect(part); } else if (Object.hasOwn(MODES, page)) goHome(page);
+}
 
 /* ---------- build workspace ---------- */
 
@@ -736,21 +780,34 @@ addEventListener('message', (e) => {
 
 /* ---------- images ---------- */
 
+/** Every picture AI, sorted by what it takes to use it. */
+function pictureMenu(anchor) {
+  const use = (x) => { if (S.imageModels.some((y) => y.id === x.id && y.ready)) { S.imageModel = x.id; savePrefs({ imageModel: x.id }); } keepDraft(); drawMain(); };
+  const row = (x) => h(`button.item${x.ready ? '' : '.off'}`, { type: 'button', role: 'menuitemradio', 'aria-checked': String(x.id === S.imageModel), onclick: () => { closePop(); if (x.ready) use(x); else connect(x.provider, { why: x.name, then: () => use(x) }); } },
+    h('span.tx', h('b', x.name), x.note && h('small', x.note)), x.ready ? null : h('span.tag', 'Connect'));
+  const part = (title, list, hint) => (list.length ? [h('h4', title), hint && h('p.hint', hint), ...list.map(row)] : []);
+  const all = S.imageModels;
+  pop(anchor, h('div.pictures', { role: 'menu' }, part('Free, no account', all.filter((x) => x.free && !x.provider && !x.volunteers)),
+    h('h4', 'Nano Banana, free in Google\'s own app'),
+    h('button.item', { type: 'button', role: 'menuitem', onclick: async () => { closePop(); keepDraft(); if (S.draft.trim()) await copy(S.draft.trim(), 'Description copied. Paste it in Gemini.'); window.open('https://gemini.google.com/app', '_blank'); } }, h('span.tx', h('b', 'Open Gemini'), h('small', 'Copies your description, then opens your browser')), icon('open')),
+    part('Free, no account, made by volunteers', all.filter((x) => x.volunteers), 'Takes minutes. A volunteer\'s computer makes it, and AIs may be trained on the picture.'),
+    part('Free with an account', all.filter((x) => x.free && x.provider)), part('Paid', all.filter((x) => !x.free))));
+}
 function drawStudio() {
   const ta = h('textarea', { rows: 2, placeholder: 'Describe a picture', 'aria-label': 'Describe a picture', value: S.draft, oninput: () => { S.draft = ta.value; go.disabled = !ta.value.trim() || S.making > 0; } });
   const cur = S.imageModels.find((x) => x.id === S.imageModel) || S.imageModels[0];
   const SHAPES = { square: 'Square', wide: 'Wide', tall: 'Tall' };
   const go = h('button.send', { type: 'button', 'aria-label': 'Create picture', title: 'Create picture', disabled: !S.draft.trim() || S.making > 0, onclick: create }, icon('up'));
   ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!go.disabled) create(); } });
-  composerEl = h('div.composer', ta, h('div.tools',
-    h('button.pill', { type: 'button', 'aria-haspopup': 'menu', onclick: (e) => pop(e.currentTarget, h('div', { role: 'menu', style: 'width:320px' }, S.imageModels.map((x) => h('button.item', { type: 'button', role: 'menuitemradio', 'aria-checked': String(x.id === cur.id), onclick: () => { closePop(); const use = () => { if (S.imageModels.some((y) => y.id === x.id && y.ready)) S.imageModel = x.id; keepDraft(); drawMain(); }; if (x.ready) use(); else connect(x.provider, { why: x.name, then: use }); } }, h('span.tx', h('b', x.name), h('small', x.note)), x.ready && x.free ? null : h('span.tag', x.ready ? 'Paid' : 'Connect'))))) }, icon('image'), h('span', cur?.name), icon('down')),
-    h('button.pill', { type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, Object.entries(SHAPES).map(([id, label]) => ({ label, icon: id === S.shape ? 'check' : undefined, run: () => { S.shape = id; keepDraft(); drawMain(); } }))) }, h('span', SHAPES[S.shape]), icon('down')),
-    h('span.grow'), go));
+  composerEl = h(`div.composer${dictating() ? '.listening' : ''}`, ta, voiceBar() || h('div.tools',
+    h('button.pill', { type: 'button', 'aria-haspopup': 'menu', title: 'Choose a picture AI', onclick: (e) => pictureMenu(e.currentTarget) }, icon('image'), h('span', cur?.name), icon('down')),
+    h('button.pill', { type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, Object.entries(SHAPES).map(([id, label]) => ({ label, icon: id === S.shape ? 'check' : undefined, run: () => { S.shape = id; savePrefs({ shape: id }); keepDraft(); drawMain(); } }))) }, h('span', SHAPES[S.shape]), icon('down')),
+    h('span.grow'), micButton(), go));
   const shots = S.images.map((x) => h(`figure.shot${x.fresh ? '.reveal' : ''}`, { style: 'margin:0' }, h('button', { type: 'button', style: 'width:100%;height:100%', 'aria-label': `Open: ${x.prompt}`, onclick: () => viewShot(x) }, h('img', { src: x.url, alt: x.prompt, loading: 'lazy' })),
     h('figcaption.cap', h('p', x.prompt), h('div.row', h('a.icon-btn', { href: x.url, download: `sapphire-${x.id}.${x.ext}`, title: 'Save', 'aria-label': 'Save picture' }, icon('save')),
       h('button.icon-btn', { type: 'button', title: 'Use this description again', 'aria-label': 'Use this description again', onclick: () => { S.draft = x.prompt; drawMain(); } }, icon('redo')),
       h('button.icon-btn', { type: 'button', title: 'Delete', 'aria-label': 'Delete picture', onclick: async () => { if (!(await ask({ title: 'Delete this picture?', text: "You can't get it back.", ok: 'Delete', danger: true }))) return; try { await call('DELETE', `images/${x.id}`); S.images = S.images.filter((y) => y !== x); drawMain(); } catch (e) { toast(e.message); } } }, icon('trash'))))));
-  if (S.making) shots.unshift(h('div.shot.making', spin(), 'Painting…'));
+  if (S.making) shots.unshift(h('div.shot.making', spin(), h('span#making', S.progress || 'Painting'), h('button.btn.small', { type: 'button', onclick: () => S.stopMaking?.abort() }, 'Cancel')));
   for (const x of S.images) delete x.fresh;
   bodyEl.replaceChildren(h('div.studio', h('div.studio-in',
     shots.length ? null : h('div.hello', { style: 'padding-top:9vh' }, h('img', { src: '/icon-192.png', alt: '' }), h('h1', 'What should it look like?'), h('p', 'Free, without an account. Your description goes to the image service you pick.')),
@@ -767,10 +824,16 @@ async function create() {
   const prompt = S.draft.trim();
   if (!prompt || S.making) return;
   S.making = 1;
+  S.progress = '';
+  const stop = S.stopMaking = new AbortController();
   drawMain();
-  try { S.images.unshift({ ...(await call('POST', 'images', { prompt, model: S.imageModel, shape: S.shape })), fresh: true }); if (S.draft.trim() === prompt) S.draft = ''; } catch (e) { toast(e.message, 5000); }
+  // Volunteers can take minutes, so show how far it is.
+  const look = setInterval(async () => { S.progress = (await call('GET', 'images/progress').catch(() => ({}))).text; const el = document.getElementById('making'); if (el) el.textContent = S.progress || 'Painting'; }, 3000);
+  let ok = false;
+  try { S.images.unshift({ ...(await call('POST', 'images', { prompt, model: S.imageModel, shape: S.shape }, stop.signal)), fresh: true }); ok = true; if (S.view === 'images' && S.draft.trim() === prompt) S.draft = ''; } catch (e) { if (!stop.signal.aborted) toast(e.message, 6000); }
+  clearInterval(look);
   S.making = 0;
-  if (S.view === 'images') { keepDraft(); drawMain(); } else toast('Your picture is ready.');
+  if (S.view === 'images') { keepDraft(); if (ok && S.draft.trim() === prompt) S.draft = ''; drawMain(); } else if (ok) toast('Your picture is ready in Images.');
 }
 
 /** Called by settings after something changed that the page shows. */
@@ -779,7 +842,7 @@ export function refresh() { if (!mainEl) return; if (S.view === 'chat') drawComp
 addEventListener('keydown', (e) => {
   if (!S.user || !(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('dialog[open]')) return;
   const k = e.key.toLowerCase();
-  if (k === 'n' || k === 't') { e.preventDefault(); goHome(); } else if (k === 'w') { e.preventDefault(); if (S.view === 'chat' && S.chat.id != null) closeTab(S.chat.id); } else if (e.key === 'Tab' && S.tabs.length) { e.preventDefault(); const at = S.tabs.indexOf(S.chat?.id); openChat(S.tabs[(at + (e.shiftKey ? -1 : 1) + S.tabs.length) % S.tabs.length]); } else if (k === 'k') { e.preventDefault(); shellEl.classList.remove('closed'); drawTop(); document.getElementById('find').focus(); } else if (k === 'b') { e.preventDefault(); toggleSide(); } else if (k === ',') { e.preventDefault(); openSettings(); }
+  if (k === 'n' || k === 't') { e.preventDefault(); goHome(); } else if (k === 'w') { e.preventDefault(); if (S.view === 'chat' && S.chat.id != null) closeTab(S.chat.id); } else if (e.key === 'Tab' && S.tabs.length) { e.preventDefault(); const at = S.tabs.indexOf(S.chat?.id); openChat(S.tabs[(at + (e.shiftKey ? -1 : 1) + S.tabs.length) % S.tabs.length]); } else if (k === 'k') { e.preventDefault(); shellEl.classList.remove('closed'); drawTop(); document.getElementById('find').focus(); } else if (k === 'b') { e.preventDefault(); toggleSide(); } else if (k === 'd') { e.preventDefault(); if (composerEl?.isConnected && !dictating()) speak(); } else if (k === ',') { e.preventDefault(); openSettings(); }
 });
 
 boot().catch((e) => { app.replaceChildren(h('div.blank', h('p', e.message), h('button.btn', { type: 'button', onclick: () => location.reload() }, 'Try again'))); });

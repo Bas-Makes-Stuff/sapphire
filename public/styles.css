@@ -310,6 +310,18 @@ pre i { font-style: normal; } pre .k { color: #c792ff; } pre .s { color: #8fe0b0
 .mem-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .mem-form input { flex: 1 1 260px; min-width: 0; } .mem-form select { width: auto; flex: none; } .rows > .mem-form { padding: 10px 0; }
 .list-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
 
+.msg.user .foot { margin: -6px 0 0; } .msg.user .foot .icon-btn { width: 28px; height: 28px; } .msg.user .foot svg { width: 15px; height: 15px; }
+.md .go { display: inline; padding: 0; color: var(--ink-a); font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; } .md .go:hover { text-decoration-thickness: 2px; }
+.made { margin: 0; display: grid; gap: 10px; justify-items: start; } .made .see { border-radius: 18px; overflow: hidden; max-width: min(100%, 460px); background: var(--raise); } .made img { display: block; max-width: 100%; max-height: 520px; }
+.made.in img { animation: reveal .8s var(--ease) both; } .made figcaption { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* dictation */
+.composer.listening { border-color: var(--ink-a); }
+.voice { gap: 10px; min-height: 38px; flex-wrap: nowrap; animation: fade .2s ease-out; } .voice .spin { margin-left: 8px; }
+.voice .rec { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); flex: none; animation: pulse 1.2s ease-in-out infinite; } .voice .clock { font-size: 14px; color: var(--soft); font-variant-numeric: tabular-nums; min-width: 34px; }
+.levels { flex: 1; min-width: 0; height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 3px; overflow: hidden; } .levels i { flex: 1; max-width: 5px; height: 100%; border-radius: 99px; background: var(--grad); transform: scaleY(.12); transition: transform .09s linear; }
+.pictures { width: 350px; } .pictures .hint { padding: 0 10px 6px; font-size: 13px; line-height: 1.4; } .pictures .item.off b { color: var(--soft); }
+
 /* build workspace */
 .space { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr); margin: 0 12px 12px 0; border: 1px solid var(--line2); border-radius: 17px; overflow: hidden; background: var(--panel); }
 .space-top { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }

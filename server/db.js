@@ -46,6 +46,8 @@ db.exec('CREATE INDEX IF NOT EXISTS chats_project ON chats(project_id)');
 // Since 1.2: temporary chats. They never outlive the time Sapphire was open.
 if (!db.prepare('PRAGMA table_info(chats)').all().some((c) => c.name === 'temporary')) db.exec('ALTER TABLE chats ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
 db.exec('DELETE FROM chats WHERE temporary=1');
+// Since 1.4: pictures made in a temporary chat, removed by images.js.
+if (!db.prepare('PRAGMA table_info(images)').all().some((c) => c.name === 'temporary')) db.exec('ALTER TABLE images ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
 
 const cache = new Map();
 const prep = (sql) => {

@@ -30,12 +30,19 @@ Windows: **More info > Run anyway**. Mac: **System Settings > Privacy & Security
 | ChatGPT Plus or Pro | Your own plan | OpenAI's official sign-in, still in preview |
 | Ollama | Free | Runs on your own computer |
 
+Pictures without an account come from Pollinations, or from volunteers of AI Horde, which takes minutes. Free accounts at Cloudflare
+and Pollinations add FLUX.2, Z-Image and more. Google's Nano Banana costs money through a key, and is free in Google's own Gemini app.
+
 Web searches go to Exa, Tavily or Wikipedia. The free AIs are only used after you turn them on, and Sapphire
 asks for a key at the moment you pick something that needs one. Paid AIs only answer when you pick them yourself.
 
 ## What it can do
 
 - **Chat** with Fusion, or with one AI you pick, at the effort you set.
+- **Fusion** asks every free model of the services you connected, up to 12. **Settings > Fusion** can bring that down to the best three.
+- **Pictures**: ask for one in a chat, or open **Images** to choose the picture AI and shape.
+- **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or a free AI. Sapphire keeps no recording.
+- **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
 - **Deep research** reads more sources and writes a report.
 - **Build** makes apps and scripts, shows them running and lets you download the files.
 - **Memory** is shared by every AI. Tell one that you use TypeScript and they all know. See, change or delete it in **Settings > Memory**.
@@ -72,7 +79,7 @@ npm run build:mac
 ```
 
 The Mac version has to be built on a Mac. **Actions > Build Sapphire** builds both on GitHub's machines.
-Pushing a tag such as `v1.3.0` also puts them online as a release. The website's download buttons and the app's updates both use the newest one.
+Pushing a tag such as `v1.4.0` also puts them online as a release. The website's download buttons and the app's updates both use the newest one.
 Raise `version` in `package.json` first.
 
 `npm run build:personal` makes a copy for yourself that can also use your own Claude plan through Claude Code.

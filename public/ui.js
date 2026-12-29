@@ -1,4 +1,5 @@
 const PATHS = {
+  mic: 'M12 4a2.700 2.700 0 0 0-2.700 2.700v5a2.700 2.700 0 0 0 5.400 0v-5A2.700 2.700 0 0 0 12 4ZM6 11.500a6 6 0 0 0 12 0M12 17.500V21M9 21h6',
   memory: 'M7 4h10v16l-5-4-5 4V4Z', ghost: 'M6 20v-9a6 6 0 0 1 12 0v9l-2-1.700-2 1.700-2-1.700-2 1.700-2-1.700ZM10 11h.01M14 11h.01',
   pickaxe: 'M7.500 5.200C12.500 3.600 20.400 11.500 18.800 16.500 17.200 13.200 10.800 6.800 7.500 5.200ZM13.800 10.200 4.500 19.500',
   plus: 'M12 5v14M5 12h14', search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20 20l-4-4', side: 'M4 5h16v14H4zM9.5 5v14', image: 'M4 5h16v14H4zM8.5 10.2a1 1 0 1 0 0-.1M5 18l5-5 3 3 2.500-2.500L20 18',
@@ -24,8 +25,10 @@ export function icon(name, cls = '') {
 
 /** h('button.btn.main', { onclick }, 'Save') */
 export function h(spec, props, ...kids) {
-  const [tag, ...cls] = spec.split('.');
+  const [name, ...cls] = spec.split('.');
+  const [tag, id] = name.split('#');
   const el = document.createElement(tag || 'div');
+  if (id) el.id = id;
   if (cls.length) el.className = cls.join(' ');
   if (props && (typeof props !== 'object' || props instanceof Node || Array.isArray(props))) { kids.unshift(props); props = null; }
   for (const [k, v] of Object.entries(props || {})) {
@@ -74,10 +77,10 @@ export function toast(text, ms = 3200) {
   setTimeout(() => leave(t, 200, () => { if (!box.childElementCount) box.hidePopover(); }), ms);
 }
 
-export async function call(method, url, body) {
+export async function call(method, url, body, signal) {
   let res;
   try {
-    res = await fetch(`/api/${url}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(`/api/${url}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal });
   } catch { throw new Error('Sapphire lost its connection. Restart the app.'); }
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: res.status });

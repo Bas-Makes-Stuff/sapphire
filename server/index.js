@@ -7,7 +7,10 @@ import { db, all, get, run, today } from './db.js';
 import { PROVIDERS, offered, openProviders, modelsFor, testKey, forgetList, forSmallJobs, openrouterUsage, openrouterImages } from './providers.js';
 import * as plans from './plans.js';
 import { answer, parseFiles, stripFiles, RULES } from './engine.js';
-import { IMAGE_MODELS, makeImage, listImages, imageFile, deleteImage } from './images.js';
+import { IMAGE_MODELS, makeImage, listImages, imageFile, deleteImage, findPicture } from './images.js';
+import { pictureWish, takePicture, paint } from './pictures.js';
+import { transcribe, voiceService } from './voice.js';
+import { appNow } from './guide.js';
 import { zip } from './zip.js';
 import * as memory from './memory/store.js';
 import { learn } from './memory/extract.js';
@@ -105,6 +108,17 @@ function transaction(fn) {
   try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
+/** The services as the page and the AIs see them: what they are and whether they are connected, never a key. */
+function providersFor(user, models) {
+  const saved = Object.fromEntries(all('SELECT provider, hint FROM keys WHERE user_id=?', user.id).map((r) => [r.provider, r.hint]));
+  const used = Object.fromEntries(all('SELECT provider, count FROM usage WHERE user_id=? AND day=?', user.id, today()).map((r) => [r.provider, r.count]));
+  const on = openProviders(user.id);
+  return Object.entries(PROVIDERS).filter(([id, p]) => offered(id) && !p.hidden).map(([id, p]) => ({
+    id, name: p.name, plan: p.plan, kind: p.kind || 'chat', note: p.note, keyUrl: p.keyUrl, app: p.app, hint: saved[id], used: used[id] || 0, known: id === 'chatgpt' && Object.hasOwn(saved, 'chatgpt-client'),
+    connected: p.plan === 'open' ? on.includes(id) : id === 'ollama' ? models.some((x) => x.provider === 'ollama') : Boolean(saved[id]),
+  }));
+}
+
 /* What is being learned in the background, by the answer it follows. */
 const learning = new Map();
 const settled = (ms) => Promise.race([Promise.allSettled(learning.values()), new Promise((r) => { setTimeout(r, ms).unref(); })]);
@@ -159,7 +173,7 @@ async function streamAnswer(user, body, res) {
   let budget = full ? 60000 : mode === 'build' ? 24000 : 14000;
   const history = [];
   for (const x of messagesOf(chat.id).reverse()) {
-    const content = x.role === 'assistant' ? stripFiles(x.content) : x.content;
+    const content = `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
     if (!content.trim()) continue;
     if (history.length && (budget -= content.length) < 0) break;
     history.unshift({ role: x.role, content, ...(x.images && history.length < 4 ? { images: x.images } : {}) });
@@ -167,15 +181,33 @@ async function streamAnswer(user, body, res) {
   while (history[0]?.role === 'assistant') history.shift();
 
   const started = Date.now();
+  const asked = history.findLast((x) => x.role === 'user');
+  const problem = messagesOf(chat.id).findLast((x) => x.role === 'assistant')?.error;
+  const model = String(body.model || 'fusion');
+  let pictures;
+  const makePicture = async (wish, paid) => {
+    const out = await paint({ userId: user.id, prefs, wish, asked: asked.content, paid, temporary: Boolean(chat.temporary), emit, signal: stop.signal });
+    pictures = [out.picture];
+    emit('model', { id: 'picture', name: out.picture.model });
+    return out.notes;
+  };
+  // A clear request for a picture goes straight to the picture AI, with the user's own words.
+  const wish = mode === 'chat' && !asked?.images?.length ? pictureWish(asked?.content) : null;
   let notes = [];
   let error;
   let need;
   try {
-    const out = await answer({
-      userId: user.id, mode, model: String(body.model || 'fusion'), effort: body.effort, web: mode === 'research' || Boolean(body.web),
+    const known = wish || await modelsFor(user.id);
+    const out = wish ? { notes: await makePicture(wish, true) } : await answer({
+      userId: user.id, mode, model, appNow: () => appNow({ version: updates.VERSION, platform: process.platform, prefs, providers: providersFor(user, known), models: known.filter((x) => !x.tiny), mode, model, picture: IMAGE_MODELS.find((x) => x.id === prefs.imageModel)?.name, problem }), effort: body.effort, web: mode === 'research' || Boolean(body.web),
       prefs, name: user.name, project: projectFor(chat, full ? 6000 : 2500), memories: remembers ? memory.list(user.id) : [], history, files: mode === 'build' ? filesOf(chat.id) : [], signal: stop.signal, emit,
     });
     notes = out.notes;
+    const later = mode === 'chat' && !wish && takePicture(saved.text);
+    if (later) {
+      saved.text = later.text;
+      notes = [...notes, ...await makePicture(later.wish, false)];
+    }
   } catch (e) {
     if (!stop.signal.aborted) {
       if (!(e instanceof ProviderError || e instanceof HttpError)) console.error(e);
@@ -184,11 +216,12 @@ async function streamAnswer(user, body, res) {
     }
   }
   // The chat may have been deleted while the answer was being written.
+  if (stop.signal.aborted) saved.text = takePicture(saved.text)?.text ?? saved.text;
   if (get('SELECT id FROM chats WHERE id=?', chat.id) && (saved.text || !stop.signal.aborted)) {
     const { files, deletes } = mode === 'build' ? parseFiles(saved.text) : { files: [], deletes: [] };
     const meta = {
       model: saved.model?.name, think: saved.think || undefined, sources: saved.sources.length ? saved.sources : undefined,
-      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, error, need,
+      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, error, need, pictures,
       stopped: stop.signal.aborted || undefined, ms: Date.now() - started, files: files.length ? files.map((f) => f.path) : undefined,
     };
     const id = transaction(() => {
@@ -197,13 +230,13 @@ async function streamAnswer(user, body, res) {
       run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat.id);
       return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify(meta), Date.now()).lastInsertRowid);
     });
-    if (remembers && !body.redo && text && !stop.signal.aborted) {
-      const picked = String(body.model || 'fusion');
+    if (remembers && !body.redo && !wish && text && !stop.signal.aborted) {
+      const picked = model;
       learning.set(id, learn({ userId: user.id, message: text, source: saved.model?.name || null, models: () => (error ? [] : forSmallJobs(user.id, picked, saved.model?.id)) }).catch((e) => { console.error(e); return []; }));
       setTimeout(() => learning.delete(id), 12e4).unref();
     }
-    emit('done', { id, ...meta });
-  }
+    emit('done', { id, content: saved.text, ...meta });
+  } else if (pictures) for (const p of pictures) deleteImage(user.id, p.id);
   res.end();
 }
 
@@ -215,9 +248,11 @@ const PREFS = {
   size: (v) => ['small', 'normal', 'large'].includes(v), width: (v) => ['normal', 'wide'].includes(v), glow: (v) => typeof v === 'boolean',
   style: (v) => ['direct', 'balanced', 'detailed'].includes(v), instructions: (v) => typeof v === 'string' && v.length <= 4000,
   web: (v) => typeof v === 'boolean', fallback: (v) => typeof v === 'boolean', startMode: (v) => ['chat', 'research', 'build', 'images'].includes(v),
-  panel: (v) => Array.isArray(v) && v.length <= 5 && v.every((x) => typeof x === 'string' && x.length < 200), judge: (v) => typeof v === 'string' && v.length < 200,
+  panel: (v) => Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === 'string' && x.length < 200), judge: (v) => typeof v === 'string' && v.length < 200,
   model: (v) => typeof v === 'string' && v.length < 200, effort: (v) => typeof v === 'string' && v.length < 20,
   updates: (v) => typeof v === 'boolean', orPrivate: (v) => typeof v === 'boolean', orSort: (v) => ['', 'price', 'throughput'].includes(v),
+  crowd: (v) => ['all', 'three'].includes(v), voice: (v) => typeof v === 'string' && v.length < 40,
+  imageModel: (v) => typeof v === 'string' && v.length < 200, shape: (v) => ['square', 'wide', 'tall'].includes(v),
   memory: (v) => typeof v === 'boolean', usage: (v) => ['save', 'full'].includes(v),
   open: (v) => ['all', 'off'].includes(v), tone: (v) => ['', 'friendly', 'professional', 'blunt', 'playful', 'teacher'].includes(v),
   layout: (v) => ['auto', 'less', 'more'].includes(v), emoji: (v) => typeof v === 'boolean', lang: (v) => typeof v === 'string' && /^[\p{L} ()-]{0,40}$/u.test(v),
@@ -246,6 +281,7 @@ const theUser = () => get('SELECT * FROM users ORDER BY id LIMIT 1');
 const publicUser = (u) => u && { name: u.name, prefs: JSON.parse(u.prefs) };
 
 let writing = 0; // answers being written right now
+let painting = ''; // how far the picture for the Images page is
 
 async function api(req, res, url, origin) {
   const parts = url.pathname.split('/').slice(2);
@@ -276,21 +312,17 @@ async function api(req, res, url, origin) {
     return send(res, 200, {});
   }
   if (route === 'GET models') {
-    const saved = Object.fromEntries(all('SELECT provider, hint FROM keys WHERE user_id=?', user.id).map((r) => [r.provider, r.hint]));
-    const used = Object.fromEntries(all('SELECT provider, count FROM usage WHERE user_id=? AND day=?', user.id, today()).map((r) => [r.provider, r.count]));
     const models = (await modelsFor(user.id)).filter((x) => !x.tiny);
-    const on = openProviders(user.id);
-    const providers = Object.entries(PROVIDERS).filter(([id, p]) => offered(id) && !p.hidden).map(([id, p]) => ({
-      id, name: p.name, plan: p.plan, kind: p.kind || 'chat', note: p.note, keyUrl: p.keyUrl, app: p.app, hint: saved[id], used: used[id] || 0, known: id === 'chatgpt' && Object.hasOwn(saved, 'chatgpt-client'),
-      connected: p.plan === 'open' ? on.includes(id) : id === 'ollama' ? models.some((x) => x.provider === 'ollama') : Boolean(saved[id]),
-    }));
-    const pictures = [...IMAGE_MODELS, ...(saved.openrouter ? await openrouterImages() : [{ id: 'openrouter:more', name: 'More through OpenRouter', provider: 'openrouter', note: 'Gemini, GPT Image, FLUX and others, with credit' }])];
-    return send(res, 200, { models, providers, images: pictures.map((x) => ({ ...x, ready: !x.provider || Boolean(saved[x.provider]) })) });
+    const providers = providersFor(user, models);
+    const has = (id) => providers.find((p) => p.id === id)?.connected;
+    const pictures = [...IMAGE_MODELS, ...(has('openrouter') ? await openrouterImages() : [{ id: 'openrouter:more', name: 'More through OpenRouter', provider: 'openrouter', note: 'Gemini, GPT Image, FLUX and others, with credit' }])];
+    return send(res, 200, { models, providers, voice: voiceService(user.id), images: pictures.map(({ id, name, provider, free, note, volunteers }) => ({ id, name, provider, free, note, volunteers, ready: !provider || Boolean(has(provider)) })) });
   }
   if (route === 'GET openrouter') return send(res, 200, await openrouterUsage(user.id).catch(() => ({})));
   if (a === 'keys' && b && Object.hasOwn(PROVIDERS, b) && b !== 'ollama' && PROVIDERS[b].plan !== 'open') {
     if (M === 'PUT' && PROVIDERS[b].plan !== 'plan') {
       const key = String((await json()).key || '').trim();
+      if (b === 'cloudflare' && !/^[0-9a-f]{32}:.{20,}$/.test(key)) throw new HttpError(400, "That doesn't look like a Cloudflare account ID and token.");
       if (key.length < 8 || key.length > 500 || /\s/.test(key) || !/^[\x21-\x7e]+$/.test(key)) throw new HttpError(400, "That doesn't look like an API key.");
       try { await testKey(b, key); } catch (e) { throw new HttpError(400, e instanceof ProviderError ? e.message : 'The key could not be checked. Try again.'); }
       run('INSERT OR REPLACE INTO keys VALUES(?,?,?,?)', user.id, b, encrypt(key, `${user.id}:${b}`), key.slice(-4));
@@ -380,7 +412,11 @@ async function api(req, res, url, origin) {
       if (typeof p.pinned === 'boolean') run('UPDATE chats SET pinned=? WHERE id=?', p.pinned ? 1 : 0, chat.id);
       return send(res, 200, {});
     }
-    if (M === 'DELETE') { run('DELETE FROM chats WHERE id=?', chat.id); return send(res, 200, {}); }
+    if (M === 'DELETE') {
+      if (chat.temporary) for (const x of messagesOf(chat.id)) for (const p of x.pictures || []) deleteImage(user.id, p.id);
+      run('DELETE FROM chats WHERE id=?', chat.id);
+      return send(res, 200, {});
+    }
   }
   if (route === 'POST ask') {
     const body = await json();
@@ -388,12 +424,20 @@ async function api(req, res, url, origin) {
     try { return await streamAnswer(user, body, res); } finally { writing--; }
   }
 
+  if (route === 'POST transcribe') {
+    const { audio } = await json();
+    const stop = new AbortController();
+    res.on('close', () => stop.abort());
+    return send(res, 200, { text: await transcribe(user.id, audio, stop.signal) });
+  }
+  if (route === 'GET images/progress') return send(res, 200, { text: painting });
   if (route === 'GET images') return send(res, 200, listImages(user.id));
   if (route === 'POST images') {
     const body = await json();
     const stop = new AbortController();
     res.on('close', () => stop.abort());
-    return send(res, 200, await makeImage(user.id, body, stop.signal));
+    painting = '';
+    return send(res, 200, await makeImage(user.id, body, stop.signal, { progress: (t) => { painting = t; } }));
   }
   if (a === 'images' && b && M === 'GET' && c === 'file') {
     const f = imageFile(user.id, Number(b));
@@ -445,7 +489,7 @@ export function start(port = 0, { install } = {}) {
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       if (res.headersSent) return res.end();
-      if (!e.status) console.error(e);
+      if (!e.status && !res.destroyed) console.error(e); // stopped by the user is no error
       send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong. Try again.' });
     });
   });

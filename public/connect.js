@@ -62,6 +62,21 @@ export function connect(id, { why, then } = {}) {
         await done();
       }),
       !S.models.some((x) => x.ready) && h('p.hint', 'Rather use your own? ', h('button.link', { type: 'button', onclick: () => { d.close(); openSettings('models'); } }, 'Connect one'))),
+    cloudflare: () => {
+      const field = (label, placeholder, type) => h('input.input', { type, autocomplete: 'off', spellcheck: 'false', placeholder, 'aria-label': label });
+      const account = field('Account ID', 'Account ID', 'text');
+      const token = field('API token', 'API token', 'password');
+      return page('Connect Cloudflare', `${why ? `${why} needs a free Cloudflare account. ` : ''}Makes FLUX.2 pictures, about 95 a day free, without a payment card.`,
+        act('Connect', 'Checking…', async () => {
+          const [a, t] = [account.value.trim(), token.value.trim()];
+          if (!/^[0-9a-f]{32}$/i.test(a)) { account.focus(); throw new Error('Paste the Account ID first. It has 32 letters and numbers.'); }
+          if (!t) { token.focus(); throw new Error('Paste the API token too.'); }
+          await call('PUT', 'keys/cloudflare', { key: `${a.toLowerCase()}:${t}` });
+          await done();
+        }),
+        h('ol', h('li', 'Open Workers AI and sign in or make an account.'), h('li', 'Choose Use REST API, then Create a Workers AI API Token, and copy the token.'), h('li', 'Copy the Account ID on the same page.')),
+        h('div.row', web(p.keyUrl, 'Open Workers AI')), account, token, h('p.hint', 'Encrypted on this computer and only sent to Cloudflare.'));
+    },
     ollama: () => page('Run AIs on this computer', 'Install Ollama and download a model in it. Sapphire finds it by itself.',
       act('Check again', 'Checking…', async () => {
         await loadModels();

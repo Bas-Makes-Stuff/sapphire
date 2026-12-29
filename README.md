@@ -93,3 +93,7 @@ Raise `version` in `package.json` first.
 Don't share that copy: Anthropic has to approve apps that offer this to others.
 
 Sapphire is an independent app. It isn't made or approved by the AI companies named here.
+
+## License
+
+[MIT](LICENSE). The libraries in `public/vendor` have [their own licenses](public/vendor/LICENSES.txt).

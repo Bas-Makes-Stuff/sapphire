@@ -1,21 +1,25 @@
-MIT License
+Sapphire License
 
-Copyright (c) 2026 Bas-Makes-Stuff
+Copyright (c) 2026 Bas-Makes-Stuff. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+You may:
+- download, install and use Sapphire for free, for yourself or at work;
+- read the source code, and change and build it for your own use.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+You may not, without written permission from the copyright holder:
+- republish, share, upload, sell, rent or sublicense Sapphire, its source code
+  or its installers, in whole or in part, changed or unchanged;
+- publish or offer an app or service that is based on Sapphire or its code;
+- use the Sapphire name or icon for something else, or remove this notice.
+
+You may link to the official website and downloads. What you make with Sapphire
+is not covered by this license. Rights that the law or the GitHub Terms of
+Service give you, such as viewing and forking this repository on GitHub, stay
+as they are.
+
+Libraries made by others keep their own licenses. See
+public/vendor/LICENSES.txt and the license files of the packages used.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+IMPLIED. TO THE EXTENT THE LAW ALLOWS, THE COPYRIGHT HOLDER IS NOT LIABLE FOR
+ANY CLAIM OR DAMAGE THAT COMES FROM THE SOFTWARE OR ITS USE.

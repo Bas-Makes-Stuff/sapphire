@@ -96,4 +96,4 @@ Sapphire is an independent app. It isn't made or approved by the AI companies na
 
 ## License
 
-[MIT](LICENSE). The libraries in `public/vendor` have [their own licenses](public/vendor/LICENSES.txt).
+Free to use, but you may not republish it or its code. See the [license](LICENSE). The libraries in `public/vendor` have [their own licenses](public/vendor/LICENSES.txt).

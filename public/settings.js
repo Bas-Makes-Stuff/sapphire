@@ -212,6 +212,6 @@ const PAGES = {
       opt('Enter sends the message', 'When off, use Ctrl or Command with Enter.', toggle('enterSends', true, 'Enter sends the message')),
       opt('Welcome setup', 'Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again'))),
     group('Updates', versionRow(),
-      opt('Automatic updates', S.info.platform === 'darwin' ? 'Sapphire tells you when there is a new version.' : 'New versions download in the background and install when you close Sapphire.', toggle('updates', true, 'Automatic updates'))));
+      opt('Automatic updates', S.info.platform === 'darwin' ? 'Sapphire tells you when there is a new version.' : 'New versions download in the background and install when you quit Sapphire.', toggle('updates', true, 'Automatic updates'))));
   },
 };

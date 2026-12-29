@@ -70,7 +70,7 @@ Removing Sapphire keeps this folder. Delete it yourself to erase everything.
 ## Updates
 
 Sapphire looks for a new version on GitHub after it starts and every six hours. Nothing about you or your chats is sent.
-On Windows it downloads in the background, is checked against GitHub's checksum and installs when you close the app.
+On Windows it downloads in the background, is checked against GitHub's checksum and installs when you quit the app.
 On a Mac you get a download button, because updating by itself needs a paid Apple certificate.
 Turn it off in **Settings > General**.
 

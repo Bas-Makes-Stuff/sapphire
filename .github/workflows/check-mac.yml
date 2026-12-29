@@ -1,0 +1,37 @@
+# Downloads the newest released Mac apps and really opens them, on an Intel Mac and on an Apple silicon Mac.
+# By hand: Actions > Check the Mac apps > Run workflow.
+name: Check the Mac apps
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  open:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-26-intel, arch: x64, chip: x86_64 }
+          - { os: macos-26, arch: arm64, chip: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: Open the app
+        run: |
+          curl -sSLf -o app.dmg "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Sapphire-Mac-${{ matrix.arch }}.dmg"
+          mkdir volume && hdiutil attach app.dmg -nobrowse -readonly -mountpoint volume > /dev/null
+          ditto volume/Sapphire.app Sapphire.app
+          hdiutil detach volume > /dev/null
+          bin=Sapphire.app/Contents/MacOS/Sapphire
+          echo "version $(defaults read "$PWD/Sapphire.app/Contents/Info" CFBundleShortVersionString), made for $(lipo -archs $bin), this Mac is $(uname -m)"
+          test "$(lipo -archs $bin)" = "${{ matrix.chip }}"
+          codesign --verify --deep --strict Sapphire.app
+          export SAPPHIRE_DATA="$RUNNER_TEMP/library"
+          $bin --user-data-dir="$RUNNER_TEMP/profile" --remote-debugging-port=9341 > app.log 2>&1 &
+          pid=$!
+          for i in $(seq 40); do
+            if curl -s http://127.0.0.1:9341/json | grep -q '"title": "Sapphire"'; then echo "Sapphire opened its window"; kill $pid; exit 0; fi
+            kill -0 $pid 2> /dev/null || break
+            sleep 1
+          done
+          echo "Sapphire did not open"; tail -40 app.log; exit 1

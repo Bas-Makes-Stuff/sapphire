@@ -53,6 +53,13 @@ Memories are saved there too. The ones that fit your question are sent along to 
 
 Removing Sapphire keeps this folder. Delete it yourself to erase everything.
 
+## Updates
+
+Sapphire looks for a new version on GitHub after it starts and every six hours. Nothing about you or your chats is sent.
+On Windows it downloads in the background, is checked against GitHub's checksum and installs when you close the app.
+On a Mac you get a download button, because updating by itself needs a paid Apple certificate.
+Turn it off in **Settings > General**.
+
 ## Building it
 
 Needs Node 24 or newer.
@@ -65,7 +72,8 @@ npm run build:mac
 ```
 
 The Mac version has to be built on a Mac. **Actions > Build Sapphire** builds both on GitHub's machines.
-Pushing a tag such as `v1.2.0` also puts them online as a release, which is where the website's download buttons point.
+Pushing a tag such as `v1.3.0` also puts them online as a release. The website's download buttons and the app's updates both use the newest one.
+Raise `version` in `package.json` first.
 
 `npm run build:personal` makes a copy for yourself that can also use your own Claude plan through Claude Code.
 Don't share that copy: Anthropic has to approve apps that offer this to others.

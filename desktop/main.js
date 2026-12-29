@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, Menu, shell, dialog, session } from 'electron';
 
@@ -21,7 +22,9 @@ async function launch() {
   // The name, chats and encrypted keys live in the user's own app folder.
   process.env.SAPPHIRE_DATA ||= path.join(app.getPath('userData'), 'library');
   const { start } = await import('../server/index.js');
-  const served = await start();
+  const { installOnClose } = await import('../server/updates.js');
+  const served = await start(0, app.isPackaged ? { install } : {});
+  app.on('will-quit', () => { if (!installing && !shuttingDown) installOnClose(); });
   home = served.url;
   door = served.open;
 
@@ -40,6 +43,16 @@ async function launch() {
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) open(); });
 }
 
+let installing = false;
+let shuttingDown = false; // Windows itself is closing: no time to install anything
+/** Runs a checked Windows installer. It waits for Sapphire to close and keeps the folder it is in. */
+function install(file, restart) {
+  installing = true;
+  const p = spawn(file, ['--updated', '/S', ...(restart ? ['--force-run'] : [])], { detached: true, stdio: 'ignore' });
+  p.on('error', (e) => { installing = false; if (restart) dialog.showErrorBox("The update didn't start", e.message); });
+  p.on('spawn', () => { p.unref(); if (restart) app.quit(); });
+}
+
 function open() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
@@ -48,6 +61,7 @@ function open() {
   });
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
+  win.on('session-end', () => { shuttingDown = true; });
   // Links open in the normal browser. The app window itself never leaves Sapphire.
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== home) e.preventDefault(); });

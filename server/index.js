@@ -11,6 +11,7 @@ import { IMAGE_MODELS, makeImage, listImages, imageFile, deleteImage } from './i
 import { zip } from './zip.js';
 import * as memory from './memory/store.js';
 import { learn } from './memory/extract.js';
+import * as updates from './updates.js';
 import { HttpError, ProviderError } from './errors.js';
 
 const MIME = {
@@ -216,7 +217,7 @@ const PREFS = {
   web: (v) => typeof v === 'boolean', fallback: (v) => typeof v === 'boolean', startMode: (v) => ['chat', 'research', 'build', 'images'].includes(v),
   panel: (v) => Array.isArray(v) && v.length <= 5 && v.every((x) => typeof x === 'string' && x.length < 200), judge: (v) => typeof v === 'string' && v.length < 200,
   model: (v) => typeof v === 'string' && v.length < 200, effort: (v) => typeof v === 'string' && v.length < 20,
-  orPrivate: (v) => typeof v === 'boolean', orSort: (v) => ['', 'price', 'throughput'].includes(v),
+  updates: (v) => typeof v === 'boolean', orPrivate: (v) => typeof v === 'boolean', orSort: (v) => ['', 'price', 'throughput'].includes(v),
   memory: (v) => typeof v === 'boolean', usage: (v) => ['save', 'full'].includes(v),
   open: (v) => ['all', 'off'].includes(v), tone: (v) => ['', 'friendly', 'professional', 'blunt', 'playful', 'teacher'].includes(v),
   layout: (v) => ['auto', 'less', 'more'].includes(v), emoji: (v) => typeof v === 'boolean', lang: (v) => typeof v === 'string' && /^[\p{L} ()-]{0,40}$/u.test(v),
@@ -244,6 +245,8 @@ const fromApp = (req) => isKey(/(?:^|;\s*)sapphire_key=([\w-]+)/.exec(req.header
 const theUser = () => get('SELECT * FROM users ORDER BY id LIMIT 1');
 const publicUser = (u) => u && { name: u.name, prefs: JSON.parse(u.prefs) };
 
+let writing = 0; // answers being written right now
+
 async function api(req, res, url, origin) {
   const parts = url.pathname.split('/').slice(2);
   const [a, b, c] = parts;
@@ -265,6 +268,13 @@ async function api(req, res, url, origin) {
   const user = theUser();
   if (!user) throw new HttpError(409, 'Finish the welcome screen first.');
 
+  if (route === 'GET update') return send(res, 200, { ...updates.status(), busy: writing > 0 });
+  if (route === 'POST update/check') { await json(); updates.check(); return send(res, 200, {}); }
+  if (route === 'POST update/install') {
+    await json();
+    if (!updates.installNow()) throw new HttpError(409, 'The update is not ready. Check again in Settings.');
+    return send(res, 200, {});
+  }
   if (route === 'GET models') {
     const saved = Object.fromEntries(all('SELECT provider, hint FROM keys WHERE user_id=?', user.id).map((r) => [r.provider, r.hint]));
     const used = Object.fromEntries(all('SELECT provider, count FROM usage WHERE user_id=? AND day=?', user.id, today()).map((r) => [r.provider, r.count]));
@@ -372,7 +382,11 @@ async function api(req, res, url, origin) {
     }
     if (M === 'DELETE') { run('DELETE FROM chats WHERE id=?', chat.id); return send(res, 200, {}); }
   }
-  if (route === 'POST ask') return streamAnswer(user, await json(), res);
+  if (route === 'POST ask') {
+    const body = await json();
+    writing++;
+    try { return await streamAnswer(user, body, res); } finally { writing--; }
+  }
 
   if (route === 'GET images') return send(res, 200, listImages(user.id));
   if (route === 'POST images') {
@@ -424,8 +438,10 @@ async function handle(req, res) {
   send(res, 200, fs.readFileSync(file), { 'Content-Type': mimeOf(file), 'Content-Security-Policy': CSP, 'Cache-Control': 'no-cache' });
 }
 
-/** Starts the app's private server on this computer only. `open` is the address that lets the app's window in. */
-export function start(port = 0) {
+/** Starts the app's private server on this computer only. `open` is the address that lets the app's window in.
+    The installed app passes `install`, which turns on updates. */
+export function start(port = 0, { install } = {}) {
+  if (install) updates.startUpdates({ install, auto: () => JSON.parse(theUser()?.prefs || '{}').updates !== false });
   const server = http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       if (res.headersSent) return res.end();

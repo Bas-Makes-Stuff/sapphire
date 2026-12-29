@@ -2,6 +2,7 @@ import { h, icon, call, toast, ask, glide, dropDialog } from './ui.js';
 import { S, prefs, savePrefs, loadModels, refresh, drawShell, runSetup } from './app.js';
 import { colorPicker } from './welcome.js';
 import { connect, web } from './connect.js';
+import { versionRow } from './update.js';
 
 const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], look: ['look', 'Look'], general: ['gear', 'General'] };
 
@@ -189,6 +190,8 @@ const PAGES = {
     pane.append(group(null, opt('Name', null, name),
       opt('Open Sapphire in', null, seg('startMode', { chat: 'Chat', research: 'Deep research', build: 'Build', images: 'Images' }, 'chat')),
       opt('Enter sends the message', 'When off, use Ctrl or Command with Enter.', toggle('enterSends', true, 'Enter sends the message')),
-      opt('Welcome setup', 'Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again'))));
+      opt('Welcome setup', 'Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again'))),
+    group('Updates', versionRow(),
+      opt('Automatic updates', S.info.platform === 'darwin' ? 'Sapphire tells you when there is a new version.' : 'New versions download in the background and install when you close Sapphire.', toggle('updates', true, 'Automatic updates'))));
   },
 };

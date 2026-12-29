@@ -3,6 +3,7 @@ import { markdown, highlight } from './md.js';
 import { welcome } from './welcome.js';
 import { openSettings, saving } from './settings.js';
 import { connect } from './connect.js';
+import { updateSpot } from './update.js';
 
 const app = document.getElementById('app');
 export const S = {
@@ -102,7 +103,7 @@ export function drawShell() {
       h('nav', { 'aria-label': 'Main' },
         h('button.nav.new', { type: 'button', title: S.info.platform === 'darwin' ? '⌘N' : 'Ctrl+N', onclick: () => goHome() }, h('span.plus', icon('plus')), 'New chat'),
         h('button.nav', { type: 'button', id: 'nav-images', onclick: () => goHome('images') }, icon('image'), 'Images')),
-      h('div.side-search', icon('search'), search), chatsEl, h('div.me', me)),
+      h('div.side-search', icon('search'), search), chatsEl, h('div.me', updateSpot(), me)),
     mainEl);
   if (prefs().collapsed || innerWidth < 861) shellEl.classList.add('closed');
   app.replaceChildren(shellEl);

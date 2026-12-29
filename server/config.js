@@ -47,3 +47,8 @@ export function saveSetup(patch) {
   setup = { ...setup, ...patch };
   fs.writeFileSync(setupFile, encrypt(JSON.stringify(setup), 'setup'), { mode: 0o600 });
 }
+
+// Updates replace a personal copy with the public one. Its owner keeps what it could do: the personal copy
+// leaves a mark in its own encrypted library, which no other install has.
+if (!BUILD.public && !setup.own) saveSetup({ own: true });
+if (setup.own) BUILD.public = false;

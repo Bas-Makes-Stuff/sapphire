@@ -164,6 +164,8 @@ textarea.input { min-height: 110px; resize: vertical; line-height: 1.5; }
 .me { margin-top: auto; border-top: 1px solid var(--line); padding: 10px; }
 .me button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 11px; }
 .me button:hover { background: var(--raise); }
+.me .update { margin-bottom: 8px; padding: 9px 11px; background: var(--grad); color: #fff; text-align: left; animation: rise .45s var(--ease) both; } .me .update:hover { background: var(--grad); filter: brightness(1.1); }
+.me .update span { min-width: 0; display: grid; } .me .update b { font-size: 13px; } .me .update small { font-size: 12px; opacity: .85; } .me .update svg, .me .update:hover svg { width: 18px; height: 18px; color: #fff; transform: none; }
 .me b { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .me svg { color: var(--dim); transition: transform .5s var(--ease); } .me button:hover svg { transform: rotate(45deg); }
 .list-top { display: flex; align-items: center; justify-content: space-between; } .list-top .icon-btn { width: 28px; height: 28px; margin-right: 4px; } .list-top svg { width: 15px; height: 15px; }
 .chat-row.gone { opacity: 0; transform: translateX(-14px); transition: opacity .16s ease-out, transform .18s ease-in; }

@@ -1,7 +1,8 @@
 {
   "name": "sapphire",
   "productName": "Sapphire",
-  "version": "1.2.0",
+  "version": "1.3.0",
+  "updates": "https://api.github.com/repos/Bas-Makes-Stuff/sapphire/releases/latest",
   "private": true,
   "description": "Every AI. One best answer.",
   "author": "Sapphire",

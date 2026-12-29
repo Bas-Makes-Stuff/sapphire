@@ -1,6 +1,6 @@
 # Builds the Windows and Mac apps on GitHub's own machines, so no Mac is needed.
 # By hand: Actions > Build Sapphire > Run workflow. The files are at the bottom of the finished run.
-# With a version tag (v1.2.0): also puts them online as a release for the website's download buttons.
+# With a version tag (v1.3.0): also puts them online as a release for the website's download buttons and the app's updates.
 name: Build Sapphire
 on:
   workflow_dispatch:
@@ -13,7 +13,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, script: "build:mac", files: "dist/*.dmg" }
+          # An Intel Mac makes both Mac versions. The Apple silicon ones are often all taken.
+          - { os: macos-26-intel, script: "build:mac", files: "dist/*.dmg" }
           - { os: windows-latest, script: "build:win", files: "dist/*.exe" }
     runs-on: ${{ matrix.os }}
     steps:

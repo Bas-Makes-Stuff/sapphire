@@ -2,6 +2,7 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -580,6 +581,81 @@ test('the same AI offered by two services is asked once', async () => {
   await c('PUT', '/api/keys/openrouter', { key: 'test-key-1234' });
   const names = (await ask(c, { text: 'Which ferns do well in shade?' })).find((e) => e.type === 'panel').data.map((p) => p.id.split('/').pop());
   assert.equal(new Set(names).size, 3, names.join());
+});
+
+test('updates: only the exact file GitHub published is used', async () => {
+  const U = await import('../server/updates.js');
+  const c = await fresh();
+  assert.equal((await c('GET', '/api/update')).json.state, 'off', 'only the installed app updates itself');
+  assert.ok(U.newer('1.10.0', '1.9.9') && U.newer('2.0.0', '1.99.0') && !U.newer('1.3.0', '1.3.0') && !U.newer('1.2.9', '1.3.0') && !U.newer('1.4.0-beta', '1.3.0') && !U.newer('', '1.3.0'));
+
+  const good = crypto.randomBytes(3e5);
+  const sum = (b) => `sha256:${crypto.createHash('sha256').update(b).digest('hex')}`;
+  const site = { status: 200, body: good, loads: 0 };
+  const server = http.createServer((req, res) => {
+    if (req.url === '/file') { site.loads++; res.writeHead(200); res.end(site.body); return; }
+    res.writeHead(site.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(site.release));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const release = (version, patch = {}) => ({ tag_name: `v${version}`, assets: ['Sapphire-Setup.exe', 'Sapphire-Mac-arm64.dmg'].map((name) => ({ name, size: good.length, digest: sum(good), browser_download_url: `${base}/file`, ...patch })) });
+  const feed = U.UPDATES.feed;
+  assert.match(feed, /^https:\/\/api\.github\.com\/repos\/Bas-Makes-Stuff\/sapphire\//);
+  U.UPDATES.feed = `${base}/latest`;
+  const ran = [];
+  let auto = true;
+  const begin = (platform) => U.startUpdates({ platform, arch: 'arm64', auto: () => auto, install: (file, restart) => ran.push([fs.readFileSync(file).equals(good), restart]) }, { timers: false });
+  const state = async (r, more = {}) => { Object.assign(site, { status: 200, body: good, release: r }, more); await U.check(); return U.status(); };
+  try {
+    begin('win32');
+    assert.equal((await state({}, { status: 404 })).state, 'idle', 'nothing released yet');
+    assert.equal((await state(release(U.VERSION))).state, 'idle');
+    assert.equal((await state(release('0.9.0'))).state, 'idle', 'never back to an older version');
+    assert.equal((await state(release('99.0.0'), { status: 500 })).state, 'error');
+    for (const [why, r, more] of [
+      ['another file', release('99.0.0'), { body: crypto.randomBytes(3e5) }], ['cut short', release('99.0.0'), { body: good.subarray(0, 2e5) }], ['too long', release('99.0.0'), { body: Buffer.concat([good, good]) }],
+      ['no checksum', release('99.0.0', { digest: null })], ['another website', release('99.0.0', { browser_download_url: 'https://example.com/file' })], ['no file', { tag_name: 'v99.0.0', assets: [] }],
+    ]) assert.equal((await state(r, more)).state, 'error', why);
+    assert.equal((await c('POST', '/api/update/install', {})).status, 409);
+    assert.equal(U.installOnClose(), false);
+    assert.equal(ran.length, 0, 'nothing unverified is ever run');
+
+    assert.equal((await state(release('99.0.0'))).state, 'ready');
+    const loads = site.loads;
+    await U.check();
+    assert.equal(site.loads, loads, 'downloaded once');
+    assert.equal((await state(release('99.0.0'), { status: 500 })).state, 'ready', 'a later failed check changes nothing');
+    assert.deepEqual((await c('GET', '/api/update')).json, { state: 'ready', version: '99.0.0', current: U.VERSION, busy: false });
+    assert.equal((await c('POST', '/api/update/install', {})).status, 200);
+    assert.deepEqual(ran, [[true, true]]);
+    auto = false;
+    assert.equal(U.installOnClose(), false, 'switched off');
+    auto = true;
+    assert.deepEqual([U.installOnClose(), U.installOnClose(), U.installOnClose()], [true, true, false], 'a failing update is not tried forever');
+
+    const file = path.join(process.env.SAPPHIRE_DATA, 'updates', 'Sapphire-Setup-99.0.0.exe');
+    fs.writeFileSync(file, 'changed on disk');
+    assert.equal((await c('POST', '/api/update/install', {})).status, 409);
+    assert.equal(ran.length, 3);
+
+    begin('darwin');
+    assert.deepEqual(await state(release('99.0.0')), { state: 'manual', version: '99.0.0', url: `${base}/file`, current: U.VERSION });
+    assert.equal(U.installOnClose(), false);
+  } finally { U.UPDATES.feed = feed; server.closeAllConnections(); server.close(); }
+});
+
+test('the owner of a personal copy keeps the Claude plan after a public update, nobody else gets it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sapphire-own-'));
+  fs.cpSync(fileURLToPath(new URL('../server/config.js', import.meta.url)), path.join(root, 'server', 'config.js'));
+  const look = (personalBuild, data) => {
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module', ...(personalBuild ? { personalBuild } : {}) }));
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { pathToFileURL } from 'node:url'; const { BUILD } = await import(pathToFileURL(${JSON.stringify(path.join(root, 'server', 'config.js'))}).href); console.log(BUILD.public)`], { env: { ...process.env, SAPPHIRE_DATA: path.join(root, data) }, encoding: 'utf8' });
+    return r.stdout.trim();
+  };
+  assert.equal(look(true, 'mine'), 'false');
+  assert.equal(look(false, 'mine'), 'false', 'updated to the public version');
+  assert.equal(look(false, 'someone-else'), 'true');
 });
 
 test('a public copy leaves the Claude plan out', async () => {

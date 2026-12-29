@@ -1,0 +1,82 @@
+{
+  "name": "sapphire",
+  "productName": "Sapphire",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Every AI. One best answer.",
+  "author": "Sapphire",
+  "type": "module",
+  "main": "desktop/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/app.test.js",
+    "build:win": "electron-builder --win",
+    "build:mac": "electron-builder --mac",
+    "build:personal": "electron-builder --win -c.extraMetadata.personalBuild=true -c.directories.output=dist/personal"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.sapphire.desktop",
+    "productName": "Sapphire",
+    "electronVersion": "45.8.2",
+    "publish": null,
+    "files": [
+      "desktop/**",
+      "server/**",
+      "!server/dev.js",
+      "public/**",
+      "!public/icon-original.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/sapphire.ico"
+    },
+    "nsis": {
+      "artifactName": "Sapphire-Setup.${ext}",
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sapphire",
+      "uninstallDisplayName": "Sapphire",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "public/icon-512.png",
+      "identity": "-"
+    },
+    "dmg": {
+      "artifactName": "Sapphire-Mac-${arch}.${ext}"
+    }
+  }
+}

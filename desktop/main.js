@@ -1,0 +1,57 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, Menu, shell, dialog, session } from 'electron';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const mac = process.platform === 'darwin';
+let win;
+let home;
+let door; // the address that lets this window in
+
+app.setName('Sapphire');
+if (process.platform === 'win32') app.setAppUserModelId('app.sapphire.desktop');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(launch).catch((e) => { dialog.showErrorBox("Sapphire couldn't start", String(e?.message || e)); app.quit(); });
+}
+
+async function launch() {
+  // The name, chats and encrypted keys live in the user's own app folder.
+  process.env.SAPPHIRE_DATA ||= path.join(app.getPath('userData'), 'library');
+  const { start } = await import('../server/index.js');
+  const served = await start();
+  home = served.url;
+  door = served.open;
+
+  // The app needs the clipboard for its copy buttons, and to pick up a key the user just copied while connecting an AI.
+  const allowed = (wc, permission) => ['clipboard-sanitized-write', 'clipboard-read'].includes(permission) && wc?.getURL().startsWith(home);
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(allowed(wc, permission)));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => allowed(wc, permission));
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(mac ? [{ role: 'appMenu' }] : []),
+    { role: 'editMenu' },
+    { label: 'View', submenu: [{ role: 'reload' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+    { label: 'Window', submenu: [{ role: 'minimize' }, ...(mac ? [{ role: 'zoom' }, { role: 'front' }] : [])] },
+  ]));
+  open();
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) open(); });
+}
+
+function open() {
+  win = new BrowserWindow({
+    width: 1320, height: 860, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
+    backgroundColor: '#0e0919', autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => { win = null; });
+  // Links open in the normal browser. The app window itself never leaves Sapphire.
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== home) e.preventDefault(); });
+  win.loadURL(door);
+}
+
+app.on('window-all-closed', () => { if (!mac) app.quit(); });

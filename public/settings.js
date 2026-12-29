@@ -1,0 +1,194 @@
+import { h, icon, call, toast, ask, glide, dropDialog } from './ui.js';
+import { S, prefs, savePrefs, loadModels, refresh, drawShell, runSetup } from './app.js';
+import { colorPicker } from './welcome.js';
+import { connect, web } from './connect.js';
+
+const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], look: ['look', 'Look'], general: ['gear', 'General'] };
+
+export function openSettings(tab = 'answers') {
+  document.querySelector('dialog.settings')?.close();
+  const pane = h('div.pane');
+  const nav = h('nav.tabs-v', { 'aria-label': 'Settings' });
+  const d = h('dialog.settings', { 'aria-label': 'Settings' }, nav, pane);
+  // Leaving a text box saves it, so do that before its page goes away.
+  const leave = () => { if (pane.contains(document.activeElement)) document.activeElement.blur(); };
+  d.addEventListener('close', () => { dropDialog(d); refresh(); });
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+  let now;
+  const show = (t) => {
+    leave();
+    const keep = t === now ? pane.scrollTop : 0;
+    pane.classList.toggle('arrive', t !== now);
+    nav.replaceChildren(h('h2', 'Settings'), ...Object.entries(TABS).map(([id, [ic, label]]) => h(`button.nav${id === t ? '.on' : ''}`, { type: 'button', 'aria-current': id === t ? 'page' : null, onclick: () => show(id) }, icon(ic), label)));
+    pane.replaceChildren();
+    PAGES[t](pane, () => { leave(); d.close(); }, () => { if (now === t) show(t); });
+    pane.scrollTop = keep;
+    now = t;
+  };
+  document.body.append(d);
+  d.showModal();
+  show(tab);
+}
+
+const head = (pane, close, title, about) => pane.append(h('header', h('div', h('h3', title), about && h('p', about)), h('button.icon-btn', { type: 'button', 'aria-label': 'Close settings', onclick: close }, icon('x'))));
+const opt = (title, about, control) => h('div.opt', h('div', h('b', title), about && h('small', about)), control);
+const group = (title, ...kids) => h('section.group', title && h('h4', title), h('div.rows', kids));
+function seg(key, options, fallback, after) {
+  const el = h('div.seg', { role: 'group' });
+  const draw = () => {
+    el.replaceChildren(...Object.entries(options).map(([v, label]) => h('button', { type: 'button', 'aria-pressed': String((prefs()[key] ?? fallback) === v), onclick: async () => { const saved = savePrefs({ [key]: v }); draw(); await saved; after?.(v); } }, label)));
+    glide(el, `seg ${key}`);
+  };
+  draw();
+  return el;
+}
+function toggle(key, fallback, label, after) {
+  const el = h('button.switch', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': String(prefs()[key] ?? fallback) });
+  el.onclick = () => { const v = el.getAttribute('aria-checked') !== 'true'; el.setAttribute('aria-checked', String(v)); savePrefs({ [key]: v }); after?.(v); };
+  return el;
+}
+const choose = (key, options, label) => h('select.input.short', { 'aria-label': label, onchange: (e) => savePrefs({ [key]: e.target.value }) }, Object.entries(options).map(([v, t]) => h('option', { value: v, selected: (prefs()[key] || '') === v }, t)));
+/** A text box that saves itself when you leave it. */
+export function saving(label, value, save, { placeholder, max, tall } = {}) {
+  const note = h('small.saved', { role: 'status' });
+  const el = h(tall ? 'textarea.input' : 'input.input', { maxlength: max, placeholder, value: value || '', autocomplete: 'off', onchange: async () => { try { await save(el.value.trim()); note.textContent = 'Saved'; setTimeout(() => { note.textContent = ''; }, 1600); } catch (x) { toast(x.message); } } });
+  return h('label.field', h('span', label, note), el);
+}
+const mine = (key, label, placeholder, max, tall) => saving(label, prefs()[key], (v) => savePrefs({ [key]: v }), { placeholder, max, tall });
+/** The built-in rules every AI gets, open to read and change. */
+function masterPrompt() {
+  const box = h('details.why');
+  const draw = () => {
+    const own = prefs().rules;
+    box.replaceChildren(h('summary', own ? 'Master prompt, changed by you' : 'Master prompt'), h('p.hint', 'The rules every AI gets first, in every chat. Your choices above win where they differ.'),
+      saving('Rules', own || S.info.rules, async (v) => { await savePrefs({ rules: v === S.info.rules ? '' : v }); draw(); }, { max: 8000, tall: true }),
+      own ? h('div', h('button.btn.small', { type: 'button', onclick: async () => { await savePrefs({ rules: '' }); draw(); } }, 'Restore the original')) : '');
+  };
+  draw();
+  return box;
+}
+const LANGUAGES = ['English', 'Dutch', 'German', 'French', 'Spanish', 'Italian', 'Portuguese', 'Polish', 'Turkish', 'Ukrainian', 'Russian', 'Arabic', 'Hindi', 'Indonesian', 'Chinese', 'Japanese', 'Korean'];
+
+const KINDS = { preference: 'Preference', fact: 'Fact', project: 'Project', constraint: 'Limit' };
+const kindPicker = (now) => h('select.input', { 'aria-label': 'Kind' }, Object.entries(KINDS).map(([v, t]) => h('option', { value: v, selected: v === now }, t)));
+/** Everything Sapphire remembers: add, change, delete or clear. */
+function memoryList() {
+  const box = h('section.group');
+  const fail = (x) => toast(x.message);
+  const form = (m, save, cancel) => {
+    const text = h('input.input', { value: m?.content || '', maxlength: 300, autocomplete: 'off', placeholder: 'For example: I use TypeScript', 'aria-label': m ? 'Memory' : 'Add a memory' });
+    const kind = kindPicker(m?.category || 'fact');
+    return h('form.mem-form', { novalidate: true, onsubmit: async (e) => { e.preventDefault(); if (!text.value.trim()) { text.focus(); return; } try { await save({ content: text.value, category: kind.value }); await draw(); } catch (x) { fail(x); } } },
+      text, kind, h(`button.btn.small${m ? '.main' : ''}`, { type: 'submit' }, m ? 'Save' : 'Add'), cancel && h('button.btn.small', { type: 'button', onclick: cancel }, 'Cancel'));
+  };
+  const row = (m) => {
+    const el = h('div.opt.mem', h('div', h('p', m.content), h('small', [KINDS[m.category], m.source_model ? `learned with ${m.source_model}` : 'added by you', new Date(m.updated_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })].join(' · '))),
+      h('div.row', h('button.icon-btn', { type: 'button', title: 'Edit', 'aria-label': `Edit: ${m.content}`, onclick: () => { const f = form(m, (v) => call('PATCH', `memory/${m.id}`, v), () => f.replaceWith(el)); el.replaceWith(f); f.querySelector('input').select(); } }, icon('pen')),
+        h('button.icon-btn', { type: 'button', title: 'Delete', 'aria-label': `Delete: ${m.content}`, onclick: async () => { try { await call('DELETE', `memory/${m.id}`); await draw(); } catch (x) { fail(x); } } }, icon('trash'))));
+    return el;
+  };
+  const draw = async () => {
+    const list = await call('GET', 'memory');
+    box.replaceChildren(h('div.list-head', h('h4', list.length ? `Saved memories (${list.length})` : 'Saved memories'),
+      list.length ? h('button.btn.small', { type: 'button', onclick: async () => { if (!(await ask({ title: 'Forget everything?', text: `${list.length === 1 ? 'The saved memory is' : `All ${list.length} memories are`} gone for good. Your chats stay.`, ok: 'Forget everything', danger: true }))) return; try { await call('DELETE', 'memory'); await draw(); } catch (x) { fail(x); } } }, 'Clear all') : ''),
+    form(null, (v) => call('POST', 'memory', v)),
+    list.length ? h('div.rows', list.map(row)) : h('p.hint', 'Nothing yet. Tell any AI something lasting, like "I use TypeScript" or "Remember that I have a small garden".'));
+  };
+  draw().catch(fail);
+  return box;
+}
+
+const PAGES = {
+  memory(pane, close, again) {
+    head(pane, close, 'Memory', 'What you tell one AI, all of them know.');
+    pane.append(group(null, opt('Use memory', prefs().memory === false ? 'Off. Nothing is learned from your chats or sent along.' : 'Sapphire learns lasting facts from your chats and uses them in new ones.', toggle('memory', true, 'Use memory', again))),
+      memoryList(), h('p.hint', 'Kept on this computer. What fits your question is sent along to the AIs that answer it. Passwords and card numbers in a chat are skipped. For a chat without memory, choose Temporary at the top of a new chat.'));
+  },
+
+  answers(pane, close) {
+    head(pane, close, 'Answers', 'How every AI should answer you.');
+    pane.append(
+      group(null,
+        opt('Length', null, seg('style', { direct: 'Direct', balanced: 'Balanced', detailed: 'Detailed' }, 'direct')),
+        opt('Tone', null, choose('tone', { '': 'Standard', friendly: 'Friendly', professional: 'Professional', blunt: 'Brutally honest', playful: 'Playful', teacher: 'Patient teacher' }, 'Tone')),
+        opt('Lists and headings', null, seg('layout', { less: 'Less', auto: 'Auto', more: 'More' }, 'auto')),
+        opt('Language', null, choose('lang', { '': 'Automatic', ...Object.fromEntries(LANGUAGES.map((x) => [x, x])) }, 'Language')),
+        opt('Emoji', null, toggle('emoji', false, 'Emoji')),
+        opt('Research', 'Look things up online before answering.', toggle('web', true, 'Research', (v) => { S.web = v; }))),
+      h('section.group', h('h4', 'About you'), h('p.hint', 'Sent along with your questions, so leave private things out.'),
+        mine('job', 'What do you do?', 'For example: student, nurse, web developer', 200),
+        mine('about', 'What should Sapphire know about you?', 'Interests, goals, what you already know', 2000, true),
+        mine('instructions', 'Your own instructions', 'For example: use metric units, always show a code example', 4000, true),
+        opt('Use my name', `Lets the AIs call you ${S.user.name}.`, toggle('useName', false, 'Use my name'))),
+      masterPrompt());
+  },
+
+  models(pane, close, again) {
+    head(pane, close, 'AI models', 'Sapphire works without an account. Connect your own for stronger AIs.');
+    const off = (p, note, done) => h('button.btn.small', { type: 'button', onclick: async () => { if (!(await ask({ title: `Disconnect ${p.name}?`, text: note, ok: 'Disconnect', danger: true }))) return; try { const r = await call('DELETE', `keys/${p.id}`); await loadModels(); again(); done?.(r); } catch (x) { toast(x.message); } } }, 'Disconnect');
+    const used = (p) => (p.used ? `, ${p.used} ${p.used === 1 ? 'request' : 'requests'} today` : '');
+    const row = (p, note, ...acts) => h('div.opt', { id: `prov-${p.id}` }, h('div', h('b', p.name), h('small', note)), h('div.row', acts));
+    const on = (p) => {
+      if (p.id === 'chatgpt') return row(p, S.models.some((x) => x.provider === 'chatgpt') ? `Signed in as ${p.hint}${used(p)}` : `Signed in as ${p.hint}, but ChatGPT didn't send its models. Try again in a minute.`, web('https://chatgpt.com/settings/usage', 'Usage'), off(p, 'Sapphire signs out of ChatGPT and forgets the sign-in.', (r) => { if (!r.ended) toast("Removed here, but ChatGPT didn't confirm it. You can also disconnect Sapphire in ChatGPT's settings.", 7000); }));
+      if (p.id === 'claudeplan') return row(p, `Through Claude Code on this computer${used(p)}`, web('https://claude.ai/settings/usage', 'Usage'), off(p, 'Sapphire stops using Claude Code. You stay signed in there.'));
+      if (p.id === 'openrouter') {
+        const el = row(p, 'Signed in', web('https://openrouter.ai/settings/credits', 'Credit'), off(p, 'The sign-in is removed from this computer. To end it at OpenRouter too, delete the key named Sapphire there.'));
+        const money = (n) => `$${n.toFixed(2)}`;
+        call('GET', 'openrouter').then((u) => { el.querySelector('small').textContent = [u.limit ? `${u.used} of ${u.limit} free requests used today` : `Signed in${used(p)}`, u.spent > 0 && `${money(u.spent)} spent this month`, u.left != null && `${money(u.left)} left on its limit`].filter(Boolean).join(', '); }).catch(() => {});
+        return el;
+      }
+      if (p.id === 'ollama') return row(p, `Running on this computer${used(p)}`);
+      return row(p, `Key ends in ${p.hint}${used(p)}`, off(p, 'The key is removed from this computer.'));
+    };
+    const add = (p) => row(p, p.note, h('button.btn.small', { type: 'button', 'aria-label': `Connect ${p.name}`, onclick: () => connect(p.id, { then: again }) }, ['chatgpt', 'openrouter'].includes(p.id) ? 'Sign in' : 'Connect'));
+    const all = S.providers.filter((p) => p.plan !== 'open');
+    const more = (title, f) => { const list = all.filter((p) => !p.connected && f(p)); return list.length ? group(title, list.map(add)) : null; };
+
+    const connected = all.filter((p) => p.connected);
+    pane.append(...[
+      group(null, opt('Free AIs without an account', 'Nemotron, Particle-1, Beam and others. Their makers may keep what you write and learn from it.', seg('open', { all: 'On', off: 'Off' }, 'off', async () => { await loadModels().catch((x) => toast(x.message)); again(); })),
+        opt('Usage', 'Saver asks each AI less often and sends less text, so limits and plans last longer. Full gives them more to work with.', seg('usage', { save: 'Saver', full: 'Full' }, 'save'))),
+      connected.length && group('Connected', connected.map(on)),
+      connected.some((p) => p.id === 'openrouter') && group('OpenRouter',
+        opt('Private AIs only', "Skips AIs whose hosts keep or learn from what you write. That leaves out many free ones.", toggle('orPrivate', false, 'Private AIs only')),
+        opt('Paid AIs', 'Which host answers when several offer the same AI.', seg('orSort', { '': 'Balanced', price: 'Cheapest', throughput: 'Fastest' }, ''))),
+      more('Plans you already have', (p) => p.plan === 'plan'),
+      more('Free', (p) => p.kind === 'chat' && (p.plan === 'free' || p.plan === 'local')),
+      more('Pay per use', (p) => p.kind === 'chat' && p.plan === 'paid'),
+      more('Web search and pictures', (p) => p.kind !== 'chat'),
+      h('details.why', h('summary', 'Why not Google AI Pro or the GLM Coding Plan?'), h('p.hint', "Their makers don't allow those plans in other apps, and accounts have been blocked for it. Use a key instead.")),
+    ].filter(Boolean));
+  },
+
+  fusion(pane, close) {
+    head(pane, close, 'Fusion', 'Several AIs answer at the same time. One of them checks and merges the answers.');
+    const ready = S.models.filter((x) => x.ready && x.model !== 'openrouter/free').sort((a, b) => Boolean(b.plan) - Boolean(a.plan) || b.free - a.free || b.rank - a.rank).slice(0, 60);
+    // The same AI can come from two services. Then the service is shown too.
+    const base = (x) => x.model.split('/').pop().replace(/:free$/, '');
+    const label = (x) => (ready.some((y) => y !== x && base(y) === base(x)) ? `${x.name} (${{ kilo: 'Kilo' }[x.provider] || S.providers.find((p) => p.id === x.provider)?.name || x.provider})` : x.name);
+    const chosen = new Set((prefs().panel || []).filter((id) => ready.some((x) => x.id === id)));
+    const boxes = h('div.checks', ready.map((x) => { const c = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: () => { if (c.checked && chosen.size >= 5) { c.checked = false; toast('Five AIs is the most Fusion can use.'); return; } c.checked ? chosen.add(x.id) : chosen.delete(x.id); savePrefs({ panel: [...chosen] }); } }); return h('label', { title: x.model }, c, h('span', label(x)), x.free ? null : h(`span.tag${x.plan ? '.plan' : ''}`, x.plan ? 'Plan' : 'Paid')); }));
+    const judge = h('select.input.short', { 'aria-label': 'Who writes the final answer', onchange: () => savePrefs({ judge: judge.value }) }, h('option', { value: '' }, 'Strongest available'), ready.map((x) => h('option', { value: x.id, selected: prefs().judge === x.id }, label(x))));
+    pane.append(
+      group(null,
+        opt('Final answer written by', null, judge),
+        opt('Switch when an AI can\'t answer', 'Another free AI takes its place. Never a paid one.', toggle('fallback', true, "Switch when an AI can't answer")),
+        opt('Use my plans', 'Let Fusion use the plans you connected.', toggle('plans', true, 'Use my plans'))),
+      h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to five, or none to let Sapphire choose the best three.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
+  },
+
+  look(pane, close) {
+    head(pane, close, 'Look');
+    pane.append(group(null, opt('Theme', null, seg('theme', { dark: 'Dark', light: 'Light', system: 'System' }, 'dark')), opt('Text size', null, seg('size', { small: 'Small', normal: 'Normal', large: 'Large' }, 'normal')), opt('Chat width', null, seg('width', { normal: 'Normal', wide: 'Wide' }, 'normal')), opt('Background glow', null, toggle('glow', true, 'Background glow'))),
+      h('section.group', h('h4', 'Color'), colorPicker(prefs(), savePrefs)));
+  },
+
+  general(pane, close) {
+    head(pane, close, 'General');
+    const name = h('input.input.short', { value: S.user.name, maxlength: 60, autocomplete: 'name', 'aria-label': 'Name', onchange: async () => { try { S.user.name = (await call('PATCH', 'me', { name: name.value })).name; drawShell(); } catch (x) { toast(x.message); name.value = S.user.name; } } });
+    pane.append(group(null, opt('Name', null, name),
+      opt('Open Sapphire in', null, seg('startMode', { chat: 'Chat', research: 'Deep research', build: 'Build', images: 'Images' }, 'chat')),
+      opt('Enter sends the message', 'When off, use Ctrl or Command with Enter.', toggle('enterSends', true, 'Enter sends the message')),
+      opt('Welcome setup', 'Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again'))));
+  },
+};

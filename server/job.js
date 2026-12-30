@@ -1,7 +1,7 @@
 /* How much a question needs, read from its words, so judging it costs no request. Fusion picks who answers by it:
    small   a greeting, a sum or a quick text: one free AI
-   normal  most questions: the best free AIs and plans, combined
-   big     making something, code, reports, hard thinking: the strongest AIs, though the expensive ones only in Build
+   normal  most questions: the best free AIs, combined
+   big     making something, code, reports, hard thinking: the strongest AIs, though the big ones, also those of a plan, only in Build
    Only a small job is for a weak AI. For the others it is at most a second opinion, when there is nobody better. */
 
 const GREETING = /^(hi|hello|hey|yo|hiya|thanks|thank you|thx|ok|okay|cool|nice|great|perfect|good (morning|afternoon|evening|night)|hoi|hallo|hee|bedankt|dank je|dankjewel|top|danke|merci|salut|bonjour|hola|gracias)\b[^?]{0,40}$/i;

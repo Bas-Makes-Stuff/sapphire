@@ -52,11 +52,12 @@ const fold = (t) => t.replace(/\b[a-zA-Z]+(?:[A-Z][a-z0-9]+)+\b/g, (w) => `${w} 
 const STOP = new Set(('a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our so some than that the their them then there these they this to was we were what when where which who why will with would you your please tell show give explain about '
   + 'de het een en van in is dat die dit te op voor met zijn aan er ook als bij om naar wat wie waar hoe waarom welke kan kun je jij ik mij mijn we wij ze zij niet geen wel maar dan der den heb heeft hebben wordt worden staat '
   + 'das ein eine und ist ich du sie es nicht mit auf für von zu wie was wo le la les un une des est et que qui dans pour sur el los las una es y por con del').split(' '));
-export function searchWords(text) {
-  const words = [...new Set((fold(String(text)).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w) && (w.length > 1 || /[\d\u3040-\u9fff\uac00-\ud7af]/.test(w))))].slice(0, 28);
-  // Longer words also match other endings: "contracts" finds "contract", "offerte" finds "offertes".
-  return words.map((w) => `"${w.length > 6 ? w.slice(0, -2) : w.length > 4 ? w.slice(0, -1) : w}"${w.length > 3 ? '*' : ''}`).join(' OR ');
+/** The words that matter in a question. `more` means other endings count too: "contracts" finds "contract", "offerte" finds "offertes". */
+export function terms(text, most = 28) {
+  const words = [...new Set((fold(String(text)).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w) && (w.length > 1 || /[\d\u3040-\u9fff\uac00-\ud7af]/.test(w))))].slice(0, most);
+  return words.map((w) => ({ word: w.length > 6 ? w.slice(0, -2) : w.length > 4 ? w.slice(0, -1) : w, more: w.length > 3 }));
 }
+export const searchWords = (text) => terms(text).map(({ word, more }) => `"${word}"${more ? '*' : ''}`).join(' OR ');
 const BROAD = /\b(summar\w*|overview|recap|whole|entire|everything|samenvat\w*|overzicht|hele|alles|zusammenfass\w*|überblick|résum\w*|resum\w*)\b|\bvat\b.*\bsamen\b|\b(what|waar)\b.{0,40}\b(about|over)\b/i;
 const FIELDS = 'p.id, p.file, p.place, p.text, k.id AS kid, k.name';
 const plainName = (n) => n.split('/').pop().replace(/\.\w+$/, '').toLowerCase();

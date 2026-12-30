@@ -1,4 +1,4 @@
-import { h, icon, call, stream, toast, menu, ask, copy, spin, still, glide, about, creditNote, phase } from './ui.js';
+import { h, icon, call, stream, toast, menu, ask, copy, spin, still, glide, about, creditNote, nowLine, thinking } from './ui.js';
 import { draftText, splitBuild, toCopy } from './answer.js';
 import { dress, onSystemTheme, themeOf } from './look.js';
 import { markdown } from './md.js';
@@ -20,6 +20,7 @@ import { progress } from './live.js';
 import { openRepo, proposalCard } from './github.js';
 import { appsView } from './apps.js';
 import { questionCard } from './questions.js';
+import { readLabel, showSource } from './sources.js';
 
 const app = document.getElementById('app');
 export const S = {
@@ -318,8 +319,9 @@ function tabStrip() {
     extra ? h('div.tab.on', h('span.tab-open', h('span', extra))) : null,
     S.view === 'home' ? null : h('button.icon-btn', { type: 'button', 'aria-label': 'New tab', title: 'New tab', onclick: () => goHome() }, icon('plus')));
   S.newTab = null;
+  glide(strip, 'tabs', { on: '.tab.on' });
   // Only the strip itself may scroll: scrollIntoView would also push the whole page sideways in a small window.
-  requestAnimationFrame(() => { const on = strip.querySelector('.tab.on'); if (on) strip.scrollLeft = on.offsetLeft + on.offsetWidth - strip.offsetLeft - strip.clientWidth + 44; });
+  requestAnimationFrame(() => { const on = strip.querySelector('.tab.on'); if (on) strip.scrollLeft = on.offsetLeft + on.offsetWidth - strip.clientWidth + 44; });
   return strip;
 }
 
@@ -372,9 +374,9 @@ function drawMain() {
   const was = composerEl?.isConnected && composerEl.getBoundingClientRect();
   topEl = h('div.top');
   // Only a real change of page moves in, not a redraw of the same one.
-  const page = S.view === 'home' ? S.mode : place();
+  const page = S.view === 'home' ? `home ${S.mode}` : place();
   const moved = page !== shown;
-  bodyEl = h(`div.body${moved ? '.arrive' : ''}`);
+  bodyEl = h(`div.body${!moved ? '' : page.startsWith('home ') && shown?.startsWith('home ') ? '.shift' : '.arrive'}`);
   shown = page;
   mainEl.replaceChildren(topEl, bodyEl);
   drawTop();
@@ -399,9 +401,9 @@ function drawMain() {
 /** Opens or closes the pane next to a chat without drawing the chat again. */
 export function paneMoved() {
   if (S.view !== 'chat' || !bodyEl) return;
-  const there = bodyEl.querySelector('.space');
+  const there = bodyEl.querySelector('.space:not(.bye)');
   const want = S.chat.mode === 'build' || S.pane;
-  if (want && !there) { const el = placePane(); el.classList.add('in'); bodyEl.append(el); drawSpace(); } else if (!want && there) { there.remove(); dropPane(); }
+  if (want && !there) { const el = placePane(); el.classList.add('in'); bodyEl.append(el); drawSpace(); } else if (!want && there) { there.classList.add('bye'); setTimeout(() => there.remove(), still() ? 0 : 280); dropPane(); }
   bodyEl.classList.toggle('split', want);
   bodyEl.classList.toggle('show-talk', S.showTalk);
   drawTop();
@@ -413,7 +415,7 @@ function travel(was) {
   if (still() || !composerEl.isConnected) return;
   const now = composerEl.getBoundingClientRect();
   const from = was ? { transform: `translate(${Math.abs(was.width - now.width) < 2 ? was.left - now.left : 0}px, ${was.top - now.top}px)` } : { transform: 'translateY(10px)', opacity: 0 };
-  composerEl.animate([from, { transform: 'none' }], { duration: was ? 420 : 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+  composerEl.animate([from, { transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.22, 1, .36, 1)' });
 }
 
 export function drawTop() {
@@ -439,7 +441,7 @@ const keepDraft = () => { const t = composerEl?.querySelector('textarea'); if (t
 
 const HOME = {
   chat: { text: 'Several AIs work on it. You get one best answer.', ideas: ['Plan a weekend in Rome as a checklist', 'Compare three phones in a table', 'What can Sapphire do?'] },
-  research: { text: 'A report from many sources, with links to each one.', ideas: ['Compare heat pumps and gas boilers', 'What is known about creatine?', 'How do solid-state batteries work?'] },
+  research: { text: 'Reads the live web, writes a report and checks it against its sources.', ideas: ['Compare heat pumps and gas boilers', 'What is known about creatine?', 'How do solid-state batteries work?'] },
   build: { text: 'Describe an app. Sapphire builds it, tests it and fixes it before you get it.', ideas: ['A habit tracker with streaks', 'A snake game with levels', 'A script that sorts my downloads'] },
 };
 
@@ -468,18 +470,20 @@ function addMore() {
 export const EFFORTS = { auto: 'Auto', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 const modelNow = () => S.models.find((x) => x.id === S.model);
 export const effortsNow = () => (['fusion', 'auto'].includes(S.model) ? ['low', 'medium', 'high'] : modelNow()?.efforts || []);
-const usesChatGPT = () => S.model.startsWith('chatgpt:') || (S.model === 'fusion' && prefs().plans !== false && !prefs().panel?.length && S.models.some((x) => x.provider === 'chatgpt'));
+const usesChatGPT = (mode) => S.model.startsWith('chatgpt:') || (S.model === 'fusion' && mode === 'build' && prefs().plans !== false && !prefs().panel?.length && S.models.some((x) => x.provider === 'chatgpt'));
+/** An AI the user also has through a plan. In Build the plan goes first, so the paid one is only a backup. */
+const onPlan = (x) => prefs().plans !== false && S.models.some((y) => y.plan && y.ready && !(y.waitUntil > Date.now()) && y.family === x.family);
 /** The paid AIs that will answer from this message box, as far as that is sure before asking. */
 function costly(mode) {
   const paid = S.models.filter((x) => x.ready && !x.spent && !x.free && !x.plan && !x.local);
   if (S.model !== 'fusion') return paid.filter((x) => x.id === S.model);
   if (prefs().panel?.length) return paid.filter((x) => prefs().panel.includes(x.id));
-  return mode === 'build' && prefs().paid ? paid.map((x) => ({ ...x, name: 'Build' })) : [];
+  return mode === 'build' && prefs().paid ? paid.filter((x) => !onPlan(x)).map((x) => ({ ...x, name: 'Build' })) : [];
 }
 /** The best paid builders, while the user never said whether Build may use them. */
 function builders(mode) {
   if (mode !== 'build' || S.view === 'chat' || S.model !== 'fusion' || prefs().paid !== undefined || prefs().panel?.length) return [];
-  const paid = S.models.filter((x) => x.ready && !x.spent && !x.free && !x.plan && !x.local).sort((a, b) => b.build - a.build);
+  const paid = S.models.filter((x) => x.ready && !x.spent && !x.free && !x.plan && !x.local && !onPlan(x)).sort((a, b) => b.build - a.build);
   return paid.filter((x, i) => paid.findIndex((y) => y.family === x.family) === i).slice(0, 2);
 }
 const mayPay = (paid) => async () => { await savePrefs({ paid }); drawComposer(); };
@@ -523,7 +527,7 @@ export function drawComposer() {
       micButton(), send),
     best.length && h('div.credit.ask-paid', { role: 'note' }, icon('info'), h('span', `Build is at its best with ${best.map((x) => x.name).join(' and ')}. They use credit from your ${[...new Set(best.map(serviceOf))].join(' and ')} account.`), h('button.btn.small.main', { type: 'button', onclick: mayPay(true) }, 'Use them'), h('button.btn.small', { type: 'button', onclick: mayPay(false) }, 'Stay free')),
     dear.length && creditNote(dear.map((x) => ({ name: x.name, from: serviceOf(x) }))),
-    usesChatGPT() && h('p.plan-line', 'Using ChatGPT plan', h('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer' }, 'Manage usage'))].filter(Boolean));
+    usesChatGPT(mode) && h('p.plan-line', 'Using ChatGPT plan', h('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer' }, 'Manage usage'))].filter(Boolean));
   composerEl.ondragover = (e) => { e.preventDefault(); composerEl.classList.add('drop'); };
   composerEl.ondragleave = () => composerEl.classList.remove('drop');
   composerEl.ondrop = (e) => { e.preventDefault(); composerEl.classList.remove('drop'); addPics([...e.dataTransfer.files]); };
@@ -612,7 +616,6 @@ async function run(live, body) {
     stage: (d) => { const at = msg.steps.findIndex((s) => s.id === d.id); if (at >= 0) msg.steps[at] = d; else msg.steps.push(d); },
     sources: (d) => { msg.sources = d; }, paid: (d) => { msg.paid = d; }, panel: (d) => { msg.panel = d; }, model: (d) => { msg.model = d.name; },
     panelist: (d) => { msg.panel = msg.panel.map((x) => (x.id === d.id ? { ...x, ...d } : x)); },
-    plan: (d) => { msg.plan = d; },
     text: (d) => { msg.content += d; }, think: (d) => { msg.think = (msg.think || '') + d; },
     whole: (d) => { msg.content = d; }, check: (d) => { msg.check = d; }, questions: (d) => { msg.questions = d; },
     // The app as it is now. It can be used while Sapphire goes on testing it.
@@ -681,17 +684,23 @@ function rise(m, key, el, delay = 0) {
 const userMsg = (m) => rise(m, 'all', h('div.msg.user', m.images?.length ? h('div.pics', m.images.map((s) => h('img', { src: s, alt: 'Attached picture' }))) : null, m.point ? h('div.pointed', icon('point'), h('span', pointed(m.point))) : null, h('div.bubble', m.content),
   h('div.foot', h('button.icon-btn', { type: 'button', title: 'Copy', 'aria-label': 'Copy your message', onclick: () => copy(m.content) }, icon('copy')))));
 
-/** Renews a message around its thought process, which stays in place: a new box would flicker and lose its scroll, selection and clicks. */
-function keepThoughts(old, el) {
-  const [kept, next] = [old, el].map((x) => x.querySelector(':scope > details.think'));
-  if (!kept || !next) return false;
-  const [now, then] = [kept, next].map((x) => x.lastChild.firstChild);
-  if (then.data.startsWith(now.data)) now.appendData(then.data.slice(now.length)); else now.data = then.data;
-  const parts = [...el.childNodes];
-  const at = parts.indexOf(next);
-  for (const x of [...old.childNodes]) if (x !== kept) x.remove();
-  kept.before(...parts.slice(0, at));
-  kept.after(...parts.slice(at + 1));
+/** Renews a message around its thought process and the row of what was done, which stay in place: a new box would flicker and
+    lose its scroll, selection and clicks. */
+function keepParts(old, el) {
+  const kept = new Map(); // the new part, and the old one that stays instead
+  const [did, didNew] = [old, el].map((x) => x.querySelector(':scope > .did'));
+  if (did && didNew && did.innerHTML === didNew.innerHTML) kept.set(didNew, did);
+  const [think, thinkNew] = [old, el].map((x) => x.querySelector(':scope > details.think'));
+  if (think && thinkNew) {
+    const [now, then] = [think, thinkNew].map((x) => x.lastChild.firstChild);
+    if (then.data.startsWith(now.data)) now.appendData(then.data.slice(now.length)); else now.data = then.data;
+    kept.set(thinkNew, think);
+  }
+  if (!kept.size) return false;
+  const stay = new Set(kept.values());
+  for (const x of [...old.childNodes]) if (!stay.has(x)) x.remove();
+  let at = old.firstChild;
+  for (const x of [...el.childNodes]) if (kept.has(x)) at = kept.get(x).nextSibling; else old.insertBefore(x, at);
   return true;
 }
 
@@ -703,7 +712,7 @@ function updateLive(msg, final) {
   const drafts = new Map([...old.querySelectorAll('.draft')].map((d) => [d.dataset.id, d.scrollTop]));
   const focus = old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   let el = aiMsg(msg);
-  if (keepThoughts(old, el)) el = old; else old.replaceWith(el);
+  if (keepParts(old, el)) el = old; else old.replaceWith(el);
   for (const d of el.querySelectorAll('.draft')) d.scrollTop = drafts.get(d.dataset.id) || 0;
   if (focus) el.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
   if (near && (!final || final === 'end')) scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -735,44 +744,48 @@ function checkRow(m) {
   left.length && last ? h('button.btn.small.main', { type: 'button', onclick: () => submit(false, `These problems are still in the app, fix them:\n${left.map((x) => `- ${x}`).join('\n')}`, { web: false }) }, 'Fix it') : null);
 }
 
+const names = new Intl.ListFormat('en');
+/** What happens right now, in words. Nothing when one step just ended and the next is about to start. */
+function doing(m) {
+  const now = m.steps.findLast((s) => s.label && !s.done);
+  if (!now) return null;
+  const asked = now.id === 'panel' && (m.panel || []).filter((p) => p.state === 'working').map((p) => p.name);
+  if (asked?.length) return [`Asking ${names.format(asked)}`];
+  if (now.id === 'write' && m.model) return [`${m.model} is ${/^Combining/.test(now.label) ? 'combining the best parts' : m.think ? 'thinking it through' : S.chat.mode === 'build' ? 'building it' : 'writing the answer'}`];
+  return now.now || [now.label];
+}
+/** What was done for an answer, in one row. The searches and what each AI said are behind it. */
+function didRow(m) {
+  const steps = m.steps || [];
+  const hub = steps.find((s) => s.id === 'github' && s.done && s.label);
+  const research = steps.find((s) => s.id === 'research' && s.done) || (m.queries && { label: readLabel(m.sources), queries: m.queries });
+  const list = m.panel || [];
+  const good = list.filter((p) => p.text).length;
+  // The strongest AI writes no draft: it combines the others with its own answer.
+  const writer = list.find((p) => p.writer);
+  const asked = !list.length ? null : !writer ? `${good} of ${list.length} AIs answered` : writer.state === 'done' || m.live ? `Combined ${good + 1} AIs` : `${good} ${good === 1 ? 'AI' : 'AIs'} answered`;
+  const parts = [hub?.label, research?.label, asked].filter(Boolean);
+  if (!parts.length) return null;
+  const text = parts.map((x, i) => (i ? x[0].toLowerCase() + x.slice(1) : x)).join(', ');
+  const queries = research?.label ? research.queries || [] : [];
+  if (!queries.length && !list.length) return h('div.checked.did', h('p', icon('check'), h('span', text)));
+  const open = !m.compare && list.find((p) => p.id === m.openDraft);
+  return h('div.checked.did', h('details', { open: m.openDid, ontoggle: (e) => { m.openDid = e.currentTarget.open; } }, h('summary', { 'data-key': 'did', title: 'See what was done' }, icon('check'), h('span', text)), h('div',
+    queries.length ? h('div.queries', queries.map((q) => h('span.query', q))) : null,
+    list.length ? h('div.panelists', list.map((p) => h(`button${p.error ? '.bad' : ''}`, { type: 'button', disabled: !p.text && !p.error, 'data-key': p.id, 'aria-expanded': String(m.openDraft === p.id), title: p.text ? `See what ${p.name} said` : p.error || (p.writer ? `${p.name} writes the final answer` : p.name), onclick: () => { m.openDraft = m.openDraft === p.id ? null : p.id; m.draftNow = m.openDraft; updateLive(m, true); m.draftNow = null; } }, icon(p.text || (p.writer && p.state === 'done') ? 'check' : p.writer && m.live ? 'pen' : 'x'), h('span', p.name)))) : null,
+    open ? h(`div.draft.md${m.draftNow === open.id ? '.in' : ''}`, { 'data-id': open.id, html: open.text ? markdown(draftText(open.text), m.sources) : '' }, open.text ? null : open.error) : null)));
+}
+
 function aiMsg(m) {
   const el = h('div.msg.ai');
   const said = m.content;
   const again = () => updateLive(m, true);
-  const work = [];
-  const steps = m.live || m.steps?.length ? (m.steps || []) : [];
-  const idea = steps.find((s) => s.id === 'ask' && !s.done);
+  const next = () => { if (m.live && S.view === 'chat' && S.chat.messages.includes(m)) again(); };
   // Questions can be answered until something was said after them.
   const asks = m.questions && S.chat.messages.at(-1) === m;
-  const research = steps.find((s) => s.id === 'research') || (m.queries && { id: 'research', done: true, label: m.sources ? `Read ${m.sources.length} sources` : 'Nothing useful found online', queries: m.queries });
-  const step = (s) => rise(m, s.id, h('div.step', s.done || !m.live ? rise(m, `${s.id} done`, icon('check')) : spin(), h('span', s.done || !m.live ? null : { class: 'busy', style: phase(1800) }, s.label), s.id === 'research' && s.queries?.length ? s.queries.map((q, i) => rise(m, `q${q}`, h('span.query', q), i * 50)) : null));
-  // While it works, the gem breathes above the steps.
-  if (m.live && !said) work.push(h('div.thinking', { role: 'status' }, h('img.gem-live', { src: '/icon-192.png', alt: '', style: phase(2400) }), h('span.busy', { style: phase(1800) }, 'Thinking')));
-  if (idea && m.live) work.push(step(idea));
-  const hub = steps.find((s) => s.id === 'github');
-  if (hub?.label && (m.live || hub.done)) work.push(step(hub));
-  if (research) work.push(step(research));
-  const wait = steps.find((s) => s.id === 'wait');
-  if (wait && !wait.done && m.live) work.push(step(wait));
-  if (m.panel?.length) {
-    const good = m.panel.filter((p) => p.text).length;
-    // The strongest AI writes no draft: it combines the others with its own answer.
-    const writer = m.panel.find((p) => p.writer);
-    const all = m.panel.length;
-    const label = m.panel.some((p) => p.state === 'working') && m.live ? `Asking ${all} AIs` : !writer ? `${good} of ${all} AIs answered` : writer.state === 'done' ? `Combined ${good + 1} AIs` : m.live ? `Combining ${good + 1} AIs` : `${good} ${good === 1 ? 'AI' : 'AIs'} answered`;
-    work.push(step({ id: 'panel', label, done: !m.panel.some((p) => p.state === 'working') }));
-    work.push(h('div.panelists', m.panel.map((p, i) => rise(m, p.id, h(`button${p.error ? '.bad' : ''}`, { type: 'button', disabled: !p.text && !p.error, 'data-key': p.id, 'aria-expanded': String(m.openDraft === p.id), title: p.text ? `See what ${p.name} said` : p.error || (p.writer ? `${p.name} writes the final answer` : p.name), onclick: () => { m.openDraft = m.openDraft === p.id ? null : p.id; m.draftNow = m.openDraft; again(); m.draftNow = null; } }, p.text || (p.writer && p.state === 'done') ? rise(m, `${p.id} done`, icon('check')) : p.writer && m.live && p.state === 'waiting' ? icon('pen') : p.error ? icon('x') : m.live ? spin() : icon('x'), h('span', p.name)), i * 70))));
-    const d = !m.compare && m.panel.find((p) => p.id === m.openDraft);
-    if (d) work.push(h(`div.draft.md${m.draftNow === d.id ? '.in' : ''}`, { 'data-id': d.id, html: d.text ? markdown(draftText(d.text), m.sources) : '' }, d.text ? null : d.error));
-  }
-  const write = steps.find((s) => s.id === 'write');
-  if (write && m.live && !said) work.push(step(write));
-  // What still has to happen, so the whole plan is in sight from the start.
-  if (m.live && !said) {
-    const begun = { research, panel: m.panel?.length, write };
-    for (const s of m.plan || []) if (!begun[s.id]) work.push(rise(m, `plan ${s.id}`, h('div.step.next', h('i.ring'), h('span', s.label))));
-  }
-  if (work.length) el.append(h('div.work', work));
+  // While it works there is only the gem and one line. What was done folds into a row above the answer.
+  const did = m.live && !said ? null : didRow(m);
+  if (m.live && !said) el.append(thinking(m, doing(m), next)); else if (did) el.append(rise(m, 'did', did));
   if (m.paid?.length) el.append(rise(m, 'paid', creditNote(m.paid)));
   if (m.think) el.append(h('details.think', { open: m.openThink, ontoggle: (e) => { m.openThink = e.currentTarget.open; } }, h('summary', 'Thought process'), h('div', m.think)));
 
@@ -791,12 +804,13 @@ function aiMsg(m) {
         f.open && m.live ? spin() : icon(f.gone ? 'trash' : 'file'), h('b', f.path), h('small', f.gone ? 'Removed' : f.changes !== undefined ? (f.open && m.live ? 'Changing' : `Changed in ${some(f.changes, 'place')}`) : f.open ? (m.live ? `Writing, ${f.lines} lines` : 'Not finished') : [S.chat.mode === 'build' ? `${f.lines} lines` : kindOf(f.path) || 'File', m.versions?.[f.path] > 1 && `version ${m.versions[f.path]}`].filter(Boolean).join(', ')))))));
     }
   }
-  const late = m.live && said && steps.find((s) => ['rest', 'check'].includes(s.id) && !s.done);
-  if (late) el.append(h('div.work', step(late)));
+  const late = m.live && said && m.steps.find((s) => ['rest', 'check'].includes(s.id) && !s.done);
+  if (late) el.append(rise(m, 'late', h('div.step', { role: 'status' }, spin(), nowLine(m, [late.label], next))));
+  else if (said && m.now) { clearTimeout(m.now.timer); delete m.now; }
   if (m.check && !m.live) { const row = checkRow(m); if (row) el.append(rise(m, 'check', row)); }
   if (m.content && !m.compare && S.chat.mode !== 'research') splitBuild(said).proposed.forEach((p, n) => el.append(rise(m, `proposal ${n}`, proposalCard(m, p, n))));
   if (m.pictures) for (const p of m.pictures) el.append(rise(m, p.url, oldPicture(p)));
-  if (m.sources?.length && !m.live) el.append(h('div.sources', { 'aria-label': 'Sources' }, m.sources.slice(0, m.allSources ? 99 : 6).map((s, i) => rise(m, s.url, h('a', { href: s.url, target: '_blank', rel: 'noreferrer', title: s.url }, h('span.cite', String(i + 1)), h('span', s.title)), i * 40)),
+  if (m.sources?.length && !m.live) el.append(h('div.sources', { 'aria-label': 'Sources' }, m.sources.slice(0, m.allSources ? 99 : 6).map((s, i) => rise(m, s.url, h('a', { href: s.url, target: '_blank', rel: 'noreferrer', title: [s.title, s.site, s.date].filter(Boolean).join('\n') }, h('span.cite', String(i + 1)), h('span', s.title)), i * 40)),
     m.sources.length > 6 && !m.allSources ? h('button.btn.small', { type: 'button', onclick: () => { m.allSources = true; again(); } }, `${m.sources.length - 6} more`) : null));
   if (m.passages?.length && !m.live) el.append(h('div.sources', { 'aria-label': 'From the project files' }, m.passages.slice(0, m.allPassages ? 99 : 4).map((x) => h('button', { type: 'button', title: 'Read this passage', onclick: () => showPassage(x) }, icon('file'), h('span', [x.file.split('/').pop(), x.place].filter(Boolean).join(', ')))),
     m.passages.length > 4 && !m.allPassages ? h('button.btn.small', { type: 'button', onclick: () => { m.allPassages = true; again(); } }, `${m.passages.length - 4} more`) : null));
@@ -816,6 +830,12 @@ function aiMsg(m) {
 }
 
 addEventListener('click', (e) => {
+  // A number in an answer shows the words it came from. With Ctrl, or before the answer is there, it opens the page itself.
+  const cite = !e.ctrlKey && !e.metaKey && e.target.closest?.('.msg.ai a.cite[data-n]');
+  if (cite) {
+    const m = S.chat?.messages[[...threadEl.querySelectorAll(':scope > .msg')].indexOf(cite.closest('.msg'))];
+    if (m?.id && !m.live && m.sources?.[cite.dataset.n - 1]?.read !== undefined) { e.preventDefault(); showSource(S.chat, m, Number(cite.dataset.n)); }
+  }
   const b = e.target.closest?.('[data-copy-code]');
   if (b) copy(b.closest('.code').querySelector('pre').textContent);
   const go = e.target.closest?.('[data-go]')?.dataset.go;

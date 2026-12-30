@@ -48,7 +48,7 @@ function inline(raw, sources) {
     s = s.replace(/\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g, (all, list) => {
       const ns = list.split(',').map(Number);
       if (!ns.every((n) => sources[n - 1])) return all;
-      return hold(ns.map((n) => `<a class="cite" href="${esc(sources[n - 1].url)}" target="_blank" rel="noreferrer" title="${esc(sources[n - 1].title)}">${n}</a>`).join(''));
+      return hold(ns.map((n) => `<a class="cite" data-n="${n}" href="${esc(sources[n - 1].url)}" target="_blank" rel="noreferrer" title="${esc([sources[n - 1].title, sources[n - 1].site, sources[n - 1].date].filter(Boolean).join('\n'))}">${n}</a>`).join(''));
     });
   }
   s = esc(s)

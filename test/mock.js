@@ -1,13 +1,17 @@
 // TEST ONLY: a stand-in for the real AI services, so tests never use a real account.
 import http from 'node:http';
 import { PROVIDERS } from '../server/providers.js';
-import { EXA } from '../server/engine.js';
+import { EXA } from '../server/research.js';
+import { PAGES } from '../server/pages.js';
 import { OPENROUTER } from '../server/plans.js';
 import crypto from 'node:crypto';
 
 export const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 export const seen = [];
 export const heard = []; // who got a recording
+/** Web pages for research, by address. A function gets the response to write itself. */
+export const pages = new Map();
+export const opened = [];
 export const behave = { limit: new Set(), down: new Set(), wait: '120', facts: '{"save":[]}', say: null, heard: 'Hello from the microphone.', gemini: ['gemini-helium', 'gemini-3.8-flash'] };
 
 const LISTS = { openai: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-oss-120b'], xai: ['grok-4.7'], kimi: ['kimi-k3.1-pro'], deepseek: ['deepseek-v4-pro', 'deepseek-flash'] };
@@ -35,7 +39,8 @@ function reply(body) {
   const q = typeof last === 'string' ? last : last[0].text;
   if (behave.say && !sys.startsWith('Extract')) return typeof behave.say === 'function' ? behave.say(q, sys) : behave.say;
   if (sys.startsWith('Extract lasting facts')) return typeof behave.facts === 'function' ? behave.facts(q) : behave.facts;
-  if (sys.includes('You plan web searches')) return '{"queries": ["laptop repair cost"]}';
+  if (sys.includes('You plan web searches')) return behave.plan ? behave.plan(q) : '{"queries": ["laptop repair cost"]}';
+  if (sys.startsWith('You check a report against its sources')) return behave.wrong ? behave.wrong(q) : '{"wrong":[]}';
   if (q.includes('and now build it') || (sys.includes('You are the builder') && !sys.includes('do NOT write files'))) return APP;
   if (sys.includes('do NOT write files')) return `Plan from ${body.model}: one page, big total, instant updates.`;
   if (q.includes('Write the single best answer')) return "**Yes, if the repair costs under a third of a new one.** A battery or SSD swap is usually worth it, a dead mainboard isn't [1].\n\n| Repair | Worth it? |\n|---|---|\n| Battery | Yes |\n| SSD | Yes |\n| Mainboard | Rarely |";
@@ -48,6 +53,15 @@ export function startMock(port = 0) {
     const open = /^\/(kilo|exa)\b/.test(req.url);
     if (open && req.headers.authorization) return json(400, { error: { message: 'no key expected here' } });
     if (req.url === '/kilo/models') return json(200, { data: ['nvidia/nemotron-3.5-super-vl:free', 'particle-ai/particle-1:free'].map((id) => ({ id, isFree: true })) });
+
+    if (req.url.startsWith('/page/')) {
+      const address = decodeURIComponent(req.url.slice(6));
+      opened.push(address);
+      const page = pages.get(address);
+      if (typeof page === 'function') return page(res);
+      res.writeHead(page ? 200 : 404, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(page || 'gone');
+    }
 
     if (req.url === '/groq/audio/transcriptions') {
       const parts = []; for await (const c of req) parts.push(c);
@@ -86,6 +100,8 @@ export function startMock(port = 0) {
     if (req.url.endsWith('/search')) return json(200, { results: [{ title: 'Laptop repair prices', url: 'https://example.com/repair', content: 'Battery swaps cost 60 to 120 euros.' }, { title: 'When to replace a laptop', url: 'https://example.org/replace', content: 'Replace it when repair exceeds a third of the price.' }] });
     if (req.url === '/exa') {
       if (behave.down.has('exa')) return json(429, {});
+      const found = behave.found?.(body.params.arguments.query);
+      if (found) return json(200, { jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: found.map((r) => `Title: ${r.title}\nURL: ${r.url}\n${r.date ? `Published: ${r.date}\n` : ''}Highlights:\n${r.text}`).join('\n\n---\n\n') }] } });
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       return res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'Title: Repair guide\nURL: https://example.net/guide\nPublished: 2026-11-02\nHighlights:\nA screen costs 70 to 550.\n\n...\n\nBatteries cost less.\n\n---\n\nTitle: Replace or repair\nURL: https://example.edu/replace\nHighlights:\nReplace after eight years.' }] } })}\n\n`);
     }
@@ -109,6 +125,7 @@ export function startMock(port = 0) {
     server.listen(port, '127.0.0.1', () => {
       const base = `http://127.0.0.1:${server.address().port}`;
       EXA.url = `${base}/exa`;
+      PAGES.via = `${base}/page/`;
       OPENROUTER.site = `${base}/orsite`;
       for (const p of ['kilo', 'openrouter', 'google', 'groq', 'zai', 'openai', 'xai', 'kimi', 'deepseek', 'tavily']) PROVIDERS[p].base = `${base}/${p}`;
       PROVIDERS.google.base += '/openai'; // as it really is

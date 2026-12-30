@@ -19,7 +19,8 @@ const { db } = await import('../server/db.js');
 const { BUILD, IMAGE_DIR } = await import('../server/config.js');
 assert.equal(BUILD.public, true, 'every copy is the public one unless made for personal use');
 BUILD.public = false;
-const { preferences, readExa } = await import('../server/engine.js');
+const { preferences } = await import('../server/engine.js');
+const { readExa } = await import('../server/research.js');
 const { parseFiles, safePath } = await import('../server/build.js');
 const { zip } = await import('../server/zip.js');
 const { markdown } = await import('../public/md.js');
@@ -68,11 +69,13 @@ test('the welcome setup saves a name and color, and can be run again', async () 
   assert.equal((await c('GET', '/api/state')).json.user, null);
   assert.equal((await c('GET', '/api/chats')).status, 409);
   assert.equal((await c('POST', '/api/user', { name: '   ' })).status, 400);
-  const made = (await c('POST', '/api/user', { name: '  Ann ', prefs: { accent: 'custom', color: '#12b886', theme: 'light', nonsense: 1 } })).json;
+  const made = (await c('POST', '/api/user', { name: '  Ann ', prefs: { accent: 'custom', color: '#12b886', color2: 'red', gradient: 'yes', theme: 'light', nonsense: 1 } })).json;
   assert.deepEqual(made, { name: 'Ann', prefs: { accent: 'custom', color: '#12b886', theme: 'light' } });
+  assert.deepEqual((await c('PATCH', '/api/prefs', { gradient: true, color2: '#7048e8' })).json, { ...made.prefs, gradient: true, color2: '#7048e8' });
+  await c('PATCH', '/api/prefs', { gradient: false, color2: '' });
   assert.equal((await c('GET', '/api/chats')).status, 200);
   const again = (await c('POST', '/api/user', { name: 'Anna', prefs: { accent: 'rose', color: 'red; background: url(x)' } })).json;
-  assert.deepEqual(again, { name: 'Anna', prefs: { accent: 'rose', color: '#12b886', theme: 'light' } });
+  assert.deepEqual(again, { name: 'Anna', prefs: { accent: 'rose', color: '#12b886', theme: 'light', gradient: false, color2: '' } });
   assert.equal(db.prepare('SELECT count(*) n FROM users').get().n, 1);
 });
 
@@ -119,7 +122,7 @@ test('without any account: Nemotron, research and looking at a photo work', asyn
   const c = await fresh({ open: 'all' });
   seen.length = 0;
   const ev = await ask(c, { text: 'Worth fixing an old laptop?', web: true });
-  assert.equal(seen.length, 1, 'one AI takes one request, and planning the search takes none');
+  assert.equal(seen.length, 2, 'one small request to plan the search, one to answer');
   assert.equal(ev.at(-1).data.model, 'Nemotron 3.5 Super');
   assert.match(textOf(ev), /Draft from nvidia/);
   assert.deepEqual(ev.find((e) => e.type === 'sources').data.map((s) => s.url), ['https://example.net/guide', 'https://example.edu/replace']);
@@ -199,7 +202,7 @@ test('every AI gets the master rules, in every mode, until the user changes them
   for (const mode of ['chat', 'research', 'build']) {
     seen.length = 0;
     await ask(c, { text: 'Worth fixing an old laptop?', mode });
-    const asked = seen.filter((b) => !/You plan web searches|^Someone wants an app/.test(b.messages[0].content));
+    const asked = seen.filter((b) => !/^You plan web searches|^You check a report|^Someone wants an app/.test(b.messages[0].content));
     assert.ok(asked.length >= 2, `${mode} asks several AIs`);
     for (const b of asked) assert.ok(b.messages[0].content.includes(rules), `${b.model} in ${mode}`);
   }
@@ -274,7 +277,7 @@ test('Fusion asks several AIs, merges, and researches first', async () => {
   assert.ok(free.length >= 4, String(free.length));
   const from = panel.map((p) => p.id.replace('writer ', '').split(':')[0]);
   assert.deepEqual(from.sort(), ['google', 'zai'], 'High effort makes it a big job, so the weakest is left out');
-  assert.equal(seen.length, panel.length, 'and none is asked twice');
+  assert.equal(seen.filter((b) => !/^You plan web/.test(b.messages[0].content)).length, panel.length, 'and none answers twice');
   assert.equal(ev.find((e) => e.type === 'sources').data.length, 2);
   assert.match(textOf(ev), /Yes, if the repair/);
   const order = ev.map((e) => e.type);
@@ -460,17 +463,69 @@ test('Claude plan: only with a plan login, text only, never billed to a key', as
   useFakeClaude('ready', log);
 });
 
-test('Fusion uses connected plans unless that is switched off', async () => {
+test('Fusion keeps plans such as Claude and ChatGPT for Build', async () => {
   const c = await fresh();
   await connectChatGPT(c);
   useFakeClaude('ready', path.join(process.env.SAPPHIRE_DATA, 'claude-log.json'));
   await c('POST', '/api/plans/claude', {});
   await connect(c, 'google', 'zai');
-  const makers = async () => (await ask(c, { text: 'Which ferns do well in shade?' })).find((e) => e.type === 'panel').data.map((p) => p.id.replace('writer ', '').split(':')[0]).sort();
-  const all = await makers();
-  assert.deepEqual(all, ['chatgpt', 'claudeplan', 'google'], 'the best three, one of each');
+  const makers = async (body) => { const ev = await ask(c, body); return [...new Set(ev.flatMap((e) => (e.type === 'panel' ? e.data.map((p) => p.id.replace('writer ', '')) : e.type === 'model' ? [e.data.id] : [])).map((id) => id.split(':')[0]))].sort(); };
+  const plans = (list) => list.filter((p) => ['chatgpt', 'claudeplan'].includes(p));
+  for (const body of [{ text: 'Which ferns do well in shade?' }, { text: 'Which ferns do well in shade?', web: true }, { text: 'Perplexity vs Sapphire', mode: 'research' }, { text: 'Write a long report about ferns', effort: 'high' }]) assert.deepEqual(await makers(body), ['google', 'zai'], JSON.stringify(body));
+  assert.equal(plans(await makers({ text: 'Build a fern app', mode: 'build' })).length, 2, 'Build gets them');
+  // Gemini and GLM at their limit is no reason to use up a plan.
+  for (const p of ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'glm-4.7-flash']) behave.limit.add(p);
+  seen.length = 0;
+  assert.deepEqual(plans(await makers({ text: 'Which ferns like the sun?', mode: 'research' })), []);
+  assert.ok(seen.some((b) => behave.limit.has(b.model)), 'the limit was really hit');
+  behave.limit.clear();
   await c('PATCH', '/api/prefs', { plans: false });
-  assert.ok(!(await makers()).some((p) => ['chatgpt', 'claudeplan'].includes(p)));
+  assert.deepEqual(plans(await makers({ text: 'Build a fern app', mode: 'build' })), []);
+});
+
+test('with only a plan next to weak AIs, a chat may use one of it', async () => {
+  const c = await fresh();
+  useFakeClaude('ready', path.join(process.env.SAPPHIRE_DATA, 'claude-log.json'));
+  await c('POST', '/api/plans/claude', {});
+  const ev = await ask(c, { text: 'Which ferns do well in shade?' });
+  const names = ev.flatMap((e) => (e.type === 'panel' ? e.data.map((p) => p.name) : e.type === 'model' ? [e.data.name] : []));
+  assert.ok(names.includes('Claude Sonnet') && !names.some((n) => /Opus|Fable/.test(n)), names.join());
+});
+
+test('in Build a plan goes before the same AI at OpenRouter, which steps in when the plan is at its limit', async () => {
+  const log = path.join(process.env.SAPPHIRE_DATA, 'claude-log.json');
+  const claude = 'anthropic/claude-opus-5.6';
+  const go = async (c, body = {}) => { seen.length = 0; const end = (await ask(c, { text: 'make me a trip to Paris HTML page', mode: 'build', ...body })).at(-1).data; return { end, used: seen.flatMap((b) => b.model || b.models) }; };
+  const both = async (prefs) => {
+    const c = await connect(await fresh(), 'openrouter');
+    useFakeClaude('ready', log);
+    await c('POST', '/api/plans/claude', {});
+    if (prefs) await c('PATCH', '/api/prefs', prefs);
+    return c;
+  };
+  let c = await both();
+  assert.deepEqual((await go(c)).end.offer, ['GPT-6.3 Astra'], 'no question about paying for what the plan has');
+
+  c = await both({ paid: true });
+  fs.rmSync(log, { force: true });
+  let { end, used } = await go(c);
+  assert.ok(!used.includes(claude), String(used));
+  assert.ok(fs.existsSync(log), 'the plan took part');
+  assert.ok(!end.paid.some((x) => x.name.includes('Claude')));
+
+  // The same with Claude picked by hand. At the limit of the plan OpenRouter takes over, with the note about credit.
+  ({ end, used } = await go(c, { model: 'claudeplan:opus' }));
+  assert.ok(!used.includes(claude));
+  useFakeClaude('limit', log);
+  ({ end, used } = await go(c, { model: 'claudeplan:opus' }));
+  assert.ok(used.includes(claude), String(used));
+  assert.equal(end.model, 'Claude Opus 5.6');
+  assert.deepEqual(end.paid, [{ name: 'Claude Opus 5.6', from: 'OpenRouter' }]);
+
+  c = await both({ paid: false });
+  useFakeClaude('limit', log);
+  assert.ok(!(await go(c, { model: 'claudeplan:opus' })).used.includes(claude), 'never without permission to pay');
+  useFakeClaude('ready', log);
 });
 
 const remembered = async (c) => (await c('GET', '/api/memory')).json;
@@ -960,7 +1015,7 @@ test('every AI knows how Sapphire works', async () => {
 
   const { aboutApp } = await import('../server/guide.js');
   for (const t of ['What can Sapphire do?', 'How do I connect Gemini to Sapphire?', 'how does fusion mode work', 'Where can I change the master prompt in sapphire?']) assert.equal(aboutApp(t), 2, t);
-  for (const t of ['where do I put my api key', 'hoe zet ik de donkere modus aan', 'how do I turn off memory here', 'how does fusion work']) assert.equal(aboutApp(t), 1, t);
+  for (const t of ['where do I put my api key', 'hoe zet ik de donkere modus aan', 'how do I turn off memory here', 'how does fusion work', 'Perplexity vs Sapphire', 'Is Sapphire better than Perplexity?']) assert.equal(aboutApp(t), 1, t);
   for (const t of ['What is a sapphire gem worth?', 'How does nuclear fusion work?', 'Best laptop under 500?', 'How do I make a cake?']) assert.equal(aboutApp(t), 0, t);
 });
 

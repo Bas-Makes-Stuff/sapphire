@@ -1,14 +1,14 @@
 import { h, call, still } from './ui.js';
 import { applyLook, enter } from './app.js';
 import { restoreButton } from './backup.js';
+import { ACCENTS, accentOf } from './look.js';
 import { sapphOrGem } from './sapph.js';
 
 /* ---------- colors ---------- */
 
-const PRESETS = { amethyst: 'Purple', violet: 'Violet', sapphire: 'Blue', rose: 'Pink', aurora: 'Teal', ember: 'Orange' };
 // Everyday color words that look better here than their exact web versions.
 const WORDS = {
-  purple: 'amethyst', amethyst: 'amethyst', violet: 'violet', blue: 'sapphire', sapphire: 'sapphire', pink: 'rose', rose: 'rose', teal: 'aurora', aurora: 'aurora', orange: 'ember', ember: 'ember',
+  purple: 'purple', amethyst: 'purple', violet: 'purple', magenta: 'violet', blue: 'sapphire', sapphire: 'sapphire', pink: 'rose', rose: 'rose', teal: 'aurora', aurora: 'aurora', orange: 'ember', ember: 'ember',
   red: '#dc2626', yellow: '#eab308', green: '#16a34a', brown: '#8b5a2b', mint: '#2fb98a', emerald: '#059669', ruby: '#be123c', cherry: '#c81e4a', lilac: '#a66fd6', ocean: '#0369a1', sky: '#0ea5e9', sunset: '#f4603a', peach: '#f0835f',
   grape: '#6b21a8', lemon: '#d9a406', forest: '#1f6f43', sand: '#b08d57', wine: '#7f1d3f', gray: '#64748b', grey: '#64748b', black: '#3f3f46', white: '#94a3b8', silver: '#8392a5',
 };
@@ -32,15 +32,17 @@ function colorFrom(text) {
   return null;
 }
 
-/** Color dots plus a box to type any color. Calls onPick with the new settings. */
+/** Color dots, a swatch to pick any color and a box to type one. Calls onPick with the new settings. */
 export function colorPicker(now, onPick) {
-  let mine = { accent: now.accent || 'amethyst', color: now.color };
+  let mine = accentOf(now);
   const dots = h('div.dots', { role: 'group', 'aria-label': 'Colors' });
   const note = h('p.hint', { role: 'status' });
-  const box = h('input.input', { placeholder: 'Or type any color', 'aria-label': 'Type any color', maxlength: 60, autocomplete: 'off', value: mine.accent === 'custom' ? mine.color : '' });
-  const draw = () => { for (const b of dots.children) b.setAttribute('aria-pressed', String(b.dataset.accent === mine.accent)); };
-  const pick = (p) => { mine = p; draw(); onPick(p); };
-  dots.append(...Object.entries(PRESETS).map(([id, label]) => h('button', { type: 'button', 'data-accent': id, onclick: () => { box.value = ''; note.textContent = ''; pick({ accent: id }); } }, h('i'), h('span', label))));
+  const box = h('input.input', { placeholder: 'Or type any color', 'aria-label': 'Type any color', maxlength: 60, autocomplete: 'off', value: mine.id === 'custom' ? mine.first : '' });
+  const swatch = h('input.swatch', { type: 'color', 'aria-label': 'Pick any color', title: 'Pick any color', onchange: () => { box.value = swatch.value; note.textContent = ''; pick({ accent: 'custom', color: swatch.value }); } });
+  const draw = () => { swatch.value = mine.first; for (const b of dots.children) b.setAttribute('aria-pressed', String(b.dataset.id === mine.id)); };
+  // A new color brings its own second one for the gradient.
+  const pick = (p) => { mine = accentOf(p); draw(); onPick({ ...p, color2: '' }); };
+  dots.append(...Object.entries(ACCENTS).map(([id, [label, color]]) => h('button', { type: 'button', 'data-id': id, style: `--dot:${color}`, onclick: () => { box.value = ''; note.textContent = ''; pick({ accent: id }); } }, h('i'), h('span', label))));
   let wait;
   box.addEventListener('input', () => {
     clearTimeout(wait);
@@ -50,7 +52,7 @@ export function colorPicker(now, onPick) {
     if (box.value.trim().length > 2) wait = setTimeout(() => { note.textContent = "I don't know that color. Try a name like mint or dark red, or a code like #12b886."; }, 900);
   });
   draw();
-  return h('div.colors', dots, box, note);
+  return h('div.colors', dots, h('div.color-line', swatch, box), note);
 }
 
 /* ---------- first start ---------- */
@@ -58,13 +60,13 @@ export function colorPicker(now, onPick) {
 /** The setup that greets a new user. `had` fills it in again when it is run later from Settings. */
 export function welcome(done, had) {
   const old = had?.prefs || {};
-  const me = { name: had?.name || '', prefs: { theme: old.theme || 'dark', accent: old.accent || 'amethyst', ...(old.color ? { color: old.color } : {}), ...(['all', 'off'].includes(old.open) ? { open: old.open } : {}) } };
+  const me = { name: had?.name || '', prefs: { theme: old.theme || 'dark', accent: accentOf(old).id, ...(old.color ? { color: old.color } : {}), ...(['all', 'off'].includes(old.open) ? { open: old.open } : {}) } };
   const look = () => applyLook({ ...old, ...me.prefs });
   const holder = h('div.wel-step');
   const gem = h('div.wel-gem');
   const dots = h('div.wel-dots', { 'aria-hidden': 'true' });
   const back = h('button.btn.small.wel-back', { type: 'button', onclick: () => go(at - 1) }, 'Back');
-  const root = h('main.wel', h('div.wel-sky', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), gem, holder, dots, back);
+  const root = h('main.wel', gem, holder, dots, back);
   let at = 0;
   let turn = 0;
 
@@ -79,7 +81,7 @@ export function welcome(done, had) {
       const box = h('input.wel-name', { 'aria-label': 'Your name', placeholder: 'Your name', maxlength: 60, autocomplete: 'off', spellcheck: 'false', value: me.name, oninput: () => { me.name = box.value; ok.disabled = !box.value.trim(); } });
       return page("What's your name?", null, () => { me.name = me.name.trim(); if (me.name) go(2); }, box, ok);
     },
-    () => page(`Nice to meet you, ${me.name}. What's your favorite color?`, 'The whole app takes it on. I stay blue.', () => go(3), colorPicker(me.prefs, (p) => { me.prefs = { theme: me.prefs.theme, ...(me.prefs.open ? { open: me.prefs.open } : {}), ...p }; look(); }), next('Continue')),
+    () => page(`Nice to meet you, ${me.name}. What's your favorite color?`, 'Buttons and highlights take it on. I stay blue.', () => go(3), colorPicker(me.prefs, (p) => { me.prefs = { theme: me.prefs.theme, ...(me.prefs.open ? { open: me.prefs.open } : {}), ...p }; look(); }), next('Continue')),
     () => {
       const cards = h('div.wel-themes', { role: 'group', 'aria-label': 'Theme' });
       const draw = () => { for (const b of cards.children) b.setAttribute('aria-pressed', String(b.dataset.id === me.prefs.theme)); };

@@ -7,6 +7,7 @@ import { all, get, run, today, transaction } from './db.js';
 import { PROVIDERS, buildRank, offered, openProviders, modelsFor, testKey, forgetList, forSmallJobs, openrouterUsage } from './providers.js';
 import * as plans from './plans.js';
 import { answer, measure, RULES } from './engine.js';
+import { realCites } from './research.js';
 import { applyAnswer, difference, parseFiles, safePath, settle, stripFiles } from './build.js';
 import { smallJob } from './job.js';
 import { filesOf, filesByAge, saveFile, removeFile, versionsOf, versionOf, adopt } from './files.js';
@@ -100,7 +101,7 @@ addEventListener('message', (e) => {
   document.documentElement.style.cursor = 'crosshair';
   if (frame) return;
   frame = document.createElement('div');
-  frame.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #8b5cf6;background:rgb(139 92 246/.16);border-radius:6px;display:none';
+  frame.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #2b6be0;background:rgb(43 107 224/.16);border-radius:6px;display:none';
   document.documentElement.append(frame);
 });
 addEventListener('mousemove', (e) => {
@@ -184,9 +185,13 @@ function bagFor(user, chat, prefs) {
   // A short follow-up says little by itself, so look with the question before it too.
   const look = now.length < 60 && mine.length > 1 ? `${now}\n${mine.at(-2).slice(0, 300)}` : now;
   const names = chat.project_id ? knowledge.names(chat.project_id) : [];
+  // In a research chat the pages of the last report stay at hand for questions about it.
+  const report = chat.mode === 'research' && messages.findLast((x) => x.read && x.sources);
+  const earlier = report && report.sources.length <= 40 ? { day: new Date(report.created).toDateString(), sources: report.sources.map((s, i) => ({ ...s, text: (report.read[i] || '').slice(0, 1200) })) } : undefined;
+  if (report && !earlier) for (const x of past.history) if (x.role === 'assistant') x.content = realCites(x.content, 0);
   return {
     messages, past, ctx: {
-      mode: chat.mode, prefs, name: user.name, history: past.history, summary: chat.summary, project: projectFor(chat, full ? 6000 : 2500), sources: [],
+      mode: chat.mode, prefs, name: user.name, history: past.history, summary: chat.summary, project: projectFor(chat, full ? 6000 : 2500), sources: [], earlier,
       files: chat.mode === 'build' ? filesOf(chat.id) : filesByAge(chat.id),
       memories: prefs.memory !== false && !chat.temporary ? memory.list(user.id) : [],
       knowledge: names.length ? { names, passages: now && !smallJob(now) ? knowledge.find(chat.project_id, look, full ? 16000 : 6000) : [] } : null,
@@ -274,6 +279,7 @@ async function streamAnswer(user, body, res) {
   const saved = { text: '', think: '', panel: [], sources: [], model: null, stage: null, cost: 0, in: 0, out: 0 };
   const emit = (type, data) => {
     if (type === 'use') { saved.in += data.in; saved.out += data.out; return; }
+    if (type === 'read') { saved.read = data; return; } // the words behind each source, kept with the answer
     if (type === 'built') { saved.built = data; drafts.set(chat.id, data.all); tell('draft', [...data.all].map(([path, content]) => ({ path, content }))); return; }
     if (type === 'text') saved.text += data;
     else if (type === 'whole') saved.text = data;
@@ -351,7 +357,7 @@ async function streamAnswer(user, body, res) {
       if (files.length) meta.versions = Object.fromEntries(files.map((f) => [f.path, saveFile(chat.id, f.path, f.content, saved.model?.name || 'AI')]));
       for (const p of deletes) removeFile(chat.id, p, saved.model?.name || 'AI');
       run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat.id);
-      return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify(meta), Date.now()).lastInsertRowid);
+      return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify({ ...meta, read: saved.read }), Date.now()).lastInsertRowid);
     });
     if (files.length || deletes.length) desktop.apps?.changed(chat.id);
     if (remembers && !body.redo && text && !signal.aborted) {
@@ -597,7 +603,13 @@ async function api(req, res, url, origin) {
         return send(res, 200, out);
       }
     }
-    if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id), files: filesOf(chat.id), kept: Object.keys(apps.dataOf(chat.id)).length > 0, windowed: Boolean(desktop.apps?.isOpen(chat.id)) });
+    if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id).map(({ read: _, ...x }) => x), files: filesOf(chat.id), kept: Object.keys(apps.dataOf(chat.id)).length > 0, windowed: Boolean(desktop.apps?.isOpen(chat.id)) });
+    if (M === 'GET' && c === 'sources') {
+      const m = messagesOf(chat.id).find((x) => x.id === Number(d));
+      const n = Number(url.searchParams.get('n')) - 1;
+      if (!m?.sources?.[n]) throw new HttpError(404, 'That source is gone.');
+      return send(res, 200, { ...m.sources[n], text: m.read?.[n] || '', day: m.created });
+    }
     if (M === 'GET' && c === 'zip') {
       const name = chat.title.replace(/[^\w -]+/g, '').trim() || 'project';
       return send(res, 200, zip(filesOf(chat.id)), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"` });
@@ -671,7 +683,7 @@ async function api(req, res, url, origin) {
   throw new HttpError(404, 'Not found.');
 }
 
-const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>Sapphire</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 "Segoe UI",system-ui,sans-serif;background:linear-gradient(150deg,#1a0f33,#3a1a78 60%,#5a2bc0);color:#fff;text-align:center}img{width:84px}h1{font-size:24px;margin:18px 0 6px}p{margin:0;color:#d5c8f5}</style><main><img src="/icon-192.png" alt=""><h1>${title}</h1><p>${text}</p></main>`;
+const page = (title, text) => `<!doctype html><meta charset="utf-8"><title>Sapphire</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 "Segoe UI",system-ui,sans-serif;background:#0c0c0e;color:#f4f4f6;text-align:center}img{width:84px}h1{font-size:24px;margin:18px 0 6px}p{margin:0;color:#a9a9ae}</style><main><img src="/icon-192.png" alt=""><h1>${title}</h1><p>${text}</p></main>`;
 
 async function handle(req, res) {
   const port = req.socket.localPort;

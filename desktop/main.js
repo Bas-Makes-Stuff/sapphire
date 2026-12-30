@@ -106,7 +106,7 @@ function openBox() {
   const place = () => box.setPosition(Math.round(x + (width - wide) / 2), Math.round(y + height * 0.2));
   if (box) { place(); box.show(); return; }
   box = new BrowserWindow({
-    width: wide, height: 76, show: false, frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, title: 'Quick ask', backgroundColor: '#1a1230',
+    width: wide, height: 76, show: false, frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, title: 'Quick ask', backgroundColor: '#17171a',
     webPreferences: { ...SAFE, enablePreferredSizeMode: true },
   });
   box.setAlwaysOnTop(true, 'pop-up-menu');
@@ -190,7 +190,7 @@ function stayInside(w) {
 function open() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
-    backgroundColor: '#0e0919', autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
+    backgroundColor: '#0c0c0e', autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
     webPreferences: SAFE,
   });
   win.once('ready-to-show', () => win.show());

@@ -6,8 +6,8 @@ const some = (most, test) => (v) => Array.isArray(v) && v.length <= most && v.ev
 
 const PREFS = {
   // look
-  theme: one('dark', 'light', 'system'), accent: one('amethyst', 'violet', 'sapphire', 'rose', 'aurora', 'ember', 'custom'),
-  color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/.test(v), size: one('small', 'normal', 'large'), width: one('normal', 'wide'), glow: yes, collapsed: yes,
+  theme: one('dark', 'light', 'system'), accent: one('sapphire', 'purple', 'violet', 'rose', 'aurora', 'ember', 'custom', 'amethyst'), gradient: yes,
+  color: (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/.test(v), color2: (v) => typeof v === 'string' && /^(#[0-9a-f]{6})?$/.test(v), size: one('small', 'normal', 'large'), width: one('normal', 'wide'), collapsed: yes,
   // Sapph, its tips that were shown, and the line on the home page that can be put away
   sapph: yes, tips: some(40, text(30)), tip: yes,
   // who answers

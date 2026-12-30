@@ -11,8 +11,8 @@ addEventListener('message', async (e) => {
     mermaid.initialize({
       startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, theme: 'base', fontFamily: getComputedStyle(document.body).fontFamily,
       themeVariables: dark
-        ? { darkMode: true, background: '#1a1230', primaryColor: '#2c2050', primaryTextColor: '#f1ecfb', primaryBorderColor: accent, lineColor: '#b8add0', secondaryColor: '#3a2a66', tertiaryColor: '#231a3d', textColor: '#f1ecfb', noteBkgColor: '#3a2a66', noteTextColor: '#f1ecfb', noteBorderColor: accent }
-        : { background: '#ffffff', primaryColor: '#f1eafd', primaryTextColor: '#1f1533', primaryBorderColor: accent, lineColor: '#574a72', secondaryColor: '#e6dbfb', tertiaryColor: '#fbf9ff', textColor: '#1f1533', noteBkgColor: '#fff6dc', noteTextColor: '#1f1533' },
+        ? { darkMode: true, background: '#17171a', primaryColor: '#232328', primaryTextColor: '#f4f4f6', primaryBorderColor: accent, lineColor: '#a5a5ab', secondaryColor: '#2d2d33', tertiaryColor: '#1d1d21', textColor: '#f4f4f6', noteBkgColor: '#2d2d33', noteTextColor: '#f4f4f6', noteBorderColor: accent }
+        : { background: '#ffffff', primaryColor: '#f3f3f6', primaryTextColor: '#1c1c1f', primaryBorderColor: accent, lineColor: '#5a5a61', secondaryColor: '#e9e9ee', tertiaryColor: '#fafafc', textColor: '#1c1c1f', noteBkgColor: '#fff6dc', noteTextColor: '#1c1c1f' },
     });
     const { svg } = await mermaid.render(`d${++count}`, source);
     box.innerHTML = svg;

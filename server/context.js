@@ -3,6 +3,7 @@ import { all, get, run } from './db.js';
 import { modelsFor, available, runFirst } from './providers.js';
 import { stripFiles } from './build.js';
 import { tokens } from './tokens.js';
+import { realCites } from './research.js';
 import { HttpError, ProviderError } from './errors.js';
 
 /** The part of a chat's messages that an AI gets, in characters. The less text, the longer every limit and plan lasts. */
@@ -17,7 +18,8 @@ export function historyOf(chat, messages, full) {
   const history = [];
   let left = room;
   for (const x of open.toReversed()) {
-    const content = said(x);
+    // Every answer in a chat numbers its own sources, so old numbers would point at the wrong ones.
+    const content = x.sources && chat.mode !== 'research' ? realCites(said(x), 0) : said(x);
     if (history.length && (left -= content.length) < 0) break;
     history.unshift({ role: x.role, content, ...(x.images && history.length < 4 ? { images: x.images } : {}) });
   }
@@ -49,7 +51,8 @@ export async function compact({ user, prefs, chat, messages, model, signal }) {
   const models = await modelsFor(user.id);
   // A chat with one of the user's own AIs stays with that AI.
   const picked = models.find((x) => x.id === model && x.ready);
-  const who = picked ? [picked] : available(models, { plans: model === 'fusion' && prefs.plans !== false });
+  // A plan only helps out when nothing free can.
+  const who = picked ? [picked] : [...available(models), ...available(models, { plans: model === 'fusion' && prefs.plans !== false }).filter((x) => !x.free)];
   if (!who.length) throw new ProviderError('limit', 'No AI can do this right now. Try again shortly.');
 
   const pieces = [''];

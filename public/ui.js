@@ -27,20 +27,46 @@ export function h(spec, props, ...kids) {
 export const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 // Parts of a live message are redrawn many times a second. Starting each loop at the shared
 // clock keeps spinners turning smoothly instead of jumping back to the start.
-export const phase = (ms) => `animation-delay:-${Math.round(performance.now() % ms)}ms`;
+const phase = (ms) => `animation-delay:-${Math.round(performance.now() % ms)}ms`;
 export const spin = () => h('i.spin', { style: phase(800) });
 
+const STAY = 1000; // how long a line can be read at least, before the next one takes its place
+const TURN = 1500; // when there is more to tell about the same step, the lines take turns
+const FADE = 520;
+/** One line about what happens now, which fades over to the next. `state` keeps where it was, so it can be drawn again at any
+    moment, and `again` is called when it is time for the next line. Without `lines` the last ones stay. */
+export function nowLine(state, lines, again) {
+  const t = performance.now();
+  const key = lines?.join('\n');
+  const n = state.now ??= { lines: lines || ['Reading your question'], at: 0, text: '', gone: '', from: 0 };
+  const fresh = key !== undefined && key !== n.lines.join('\n');
+  const due = () => (fresh && n.key !== key ? STAY : n.lines.length > 1 ? TURN : Infinity);
+  if (!n.text || t - n.at >= due()) {
+    if (fresh) Object.assign(n, { lines, key, turn: 0 }); else n.turn = n.text ? ((n.turn || 0) + 1) % n.lines.length : 0;
+    const text = n.lines[n.turn];
+    if (text !== n.text) Object.assign(n, { gone: n.text, text, from: t });
+    n.at = t;
+  }
+  clearTimeout(n.timer);
+  if (due() < Infinity) n.timer = setTimeout(again, Math.max(due() - (t - n.at), 0) + 20);
+  const age = Math.min(t - n.from, 5000);
+  const style = `animation-delay:-${Math.round(age)}ms`;
+  return h('span.now', n.gone && age < FADE ? h('span.gone', { style, 'aria-hidden': 'true' }, n.gone) : null, h('span.come', { style, title: n.text }, n.text));
+}
+/** The breathing gem, with what happens now under it. */
+export const thinking = (state, lines, again) => h('div.thinking', { role: 'status' }, h('img.gem-live', { src: '/icon-192.png', alt: '', style: phase(2400) }), h('div', h('span.busy', { style: phase(1800) }, 'Thinking'), nowLine(state, lines, again)));
+
 const places = new Map();
-/** Slides the highlight from the previously pressed button in this group to the new one. */
-export function glide(group, key) {
+/** Slides the highlight from where it was in this group to the chosen one, sideways or down. `jump` only remembers the place. */
+export function glide(group, key, { on: chosen = '[aria-pressed=true]', jump } = {}) {
   queueMicrotask(() => {
-    const on = group.isConnected && group.querySelector('[aria-pressed=true]');
+    const on = group.isConnected && group.querySelector(chosen);
     if (!on) return;
-    const now = { left: on.offsetLeft, right: on.offsetLeft + on.offsetWidth };
+    const now = { left: on.offsetLeft, top: on.offsetTop, right: on.offsetLeft + on.offsetWidth, bottom: on.offsetTop + on.offsetHeight };
     const was = places.get(key);
     places.set(key, now);
-    if (!was || was.left === now.left || still()) return;
-    on.animate([{ left: `${was.left - now.left}px`, right: `${now.right - was.right}px` }, { left: '0px', right: '0px' }], { duration: 320, easing: 'cubic-bezier(.3, 1.15, .4, 1)', pseudoElement: '::before' });
+    if (!was || jump || still() || (was.left === now.left && was.top === now.top)) return;
+    on.animate([{ inset: `${was.top - now.top}px ${now.right - was.right}px ${now.bottom - was.bottom}px ${was.left - now.left}px` }, { inset: '0px' }], { duration: 260, easing: 'cubic-bezier(.22, 1, .36, 1)', pseudoElement: '::before' });
   });
   return group;
 }

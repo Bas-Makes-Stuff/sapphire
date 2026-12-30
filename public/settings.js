@@ -1,8 +1,9 @@
 import { h, icon, call, money, toast, ask, glide, dropDialog } from './ui.js';
-import { S, prefs, savePrefs, loadModels, refresh, drawShell, enter, runSetup } from './app.js';
+import { S, prefs, savePrefs, applyLook, loadModels, refresh, drawShell, enter, runSetup } from './app.js';
 import { restoreButton } from './backup.js';
 import { startTour } from './tour.js';
 import { colorPicker } from './welcome.js';
+import { accentOf } from './look.js';
 import { connect, web } from './connect.js';
 import { versionRow } from './update.js';
 import { openRepo } from './github.js';
@@ -25,6 +26,7 @@ export function openSettings(tab = 'answers') {
     const keep = t === now ? pane.scrollTop : 0;
     pane.classList.toggle('arrive', t !== now);
     nav.replaceChildren(h('h2', 'Settings'), ...Object.entries(TABS).map(([id, [ic, label]]) => h(`button.nav${id === t ? '.on' : ''}`, { type: 'button', 'aria-current': id === t ? 'page' : null, onclick: () => show(id) }, icon(ic), label)));
+    glide(nav, 'settings', { on: '.nav.on', jump: !now });
     pane.replaceChildren();
     PAGES[t](pane, () => { leave(); d.close(); }, () => { if (now === t) show(t); });
     pane.scrollTop = keep;
@@ -51,6 +53,13 @@ function toggle(key, fallback, label, after) {
   const el = h('button.switch', { type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': String(prefs()[key] ?? fallback) });
   el.onclick = () => { const v = el.getAttribute('aria-checked') !== 'true'; el.setAttribute('aria-checked', String(v)); savePrefs({ [key]: v }); after?.(v); };
   return el;
+}
+/** The color the styles make out of the first one when no second was picked, as the color box wants it. */
+function turned(color) {
+  const g = document.createElement('canvas').getContext('2d');
+  g.fillStyle = `oklch(from ${color} l c calc(h + 45))`;
+  g.fillRect(0, 0, 1, 1);
+  return `#${[...g.getImageData(0, 0, 1, 1).data].slice(0, 3).map((x) => x.toString(16).padStart(2, '0')).join('')}`;
 }
 const choose = (key, options, label) => h('select.input.short', { 'aria-label': label, onchange: (e) => savePrefs({ [key]: e.target.value }) }, Object.entries(options).map(([v, t]) => h('option', { value: v, selected: (prefs()[key] || '') === v }, t)));
 /** A text box that saves itself when you leave it. */
@@ -214,16 +223,22 @@ const PAGES = {
       group(null,
         opt('Final answer written by', null, judge),
         opt('Switch when an AI can\'t answer', 'Another one takes its place, and only a paid one when you allow those below.', toggle('fallback', true, "Switch when an AI can't answer")),
-        opt('Use my plans', 'Your ChatGPT or Claude plan. Credit at OpenRouter is the switch below.', toggle('plans', true, 'Use my plans')),
+        opt('Use my plans', 'Your ChatGPT or Claude plan, in Build. It goes before the same AI at OpenRouter or with a key, which only steps in when the plan is at its limit and paid AIs are on. A chat or Deep research only uses it when you pick it yourself, or when hardly anything else is connected.', toggle('plans', true, 'Use my plans')),
         opt('Use paid AIs', 'In Build the big ones, such as Claude and ChatGPT. In a chat one small one at most, for a hard question or when your other AIs are weak or at their limit. A note tells you each time credit may be used.', toggle('paid', false, 'Use paid AIs'))),
       h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to three yourself, or none to let Sapphire choose.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
   },
 
   look(pane, close) {
     head(pane, close, 'Look');
-    pane.append(group(null, opt('Theme', null, seg('theme', { dark: 'Dark', light: 'Light', system: 'System' }, 'dark')), opt('Text size', null, seg('size', { small: 'Small', normal: 'Normal', large: 'Large' }, 'normal')), opt('Chat width', null, seg('width', { normal: 'Normal', wide: 'Wide' }, 'normal')), opt('Background glow', null, toggle('glow', true, 'Background glow')),
+    // The second color shows while it is being picked, and is saved after.
+    const second = h('input.swatch', { type: 'color', 'aria-label': 'Second color', title: 'Pick the second color', oninput: () => applyLook({ ...prefs(), color2: second.value }), onchange: () => savePrefs({ color2: second.value }) });
+    const blend = opt('Second color', null, h('div.blend', h('i'), second));
+    const draw = () => { blend.hidden = !prefs().gradient; second.value = accentOf(prefs()).second || turned(accentOf(prefs()).first); };
+    draw();
+    pane.append(group(null, opt('Theme', null, seg('theme', { dark: 'Dark', light: 'Light', system: 'System' }, 'dark')), opt('Text size', null, seg('size', { small: 'Small', normal: 'Normal', large: 'Large' }, 'normal')), opt('Chat width', null, seg('width', { normal: 'Normal', wide: 'Wide' }, 'normal')),
       opt('Sapph', 'The gem that gives short tips and shows how things went. When it is off, you see the plain gem.', toggle('sapph', true, 'Show Sapph and tips'))),
-      h('section.group', h('h4', 'Color'), colorPicker(prefs(), savePrefs)));
+      h('section.group', h('h4', 'Accent color'), colorPicker(prefs(), (p) => { savePrefs(p); draw(); }),
+        h('div.rows', opt('Gradient', 'Main buttons blend into a second color. Everything else stays the same.', toggle('gradient', false, 'Gradient', draw)), blend)));
   },
 
   general(pane, close, again) {

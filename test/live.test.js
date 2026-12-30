@@ -76,15 +76,14 @@ test('a tick is saved in the answer and every AI sees it afterwards', async () =
   assert.ok(seen.some((b) => b.messages.some((x) => String(x.content).includes('- [x] Pack'))));
 });
 
-test('what is going to happen is told first, and Research only happens when asked', async () => {
+test('Research only happens when asked, and tells what it is doing', async () => {
   const c = await fresh();
   const off = await ask(c, { text: 'Is it worth fixing a 6 year old laptop or not?', model: 'fusion' });
   assert.ok(!off.some((e) => e.type === 'sources' || (e.type === 'stage' && e.data.id === 'research')));
   const on = await ask(c, { text: 'Is it worth fixing a 6 year old laptop or not?', model: 'fusion', web: true });
-  const plan = on.find((e) => e.type === 'plan').data;
-  assert.equal(plan[0].id, 'research');
-  assert.ok(plan.length > 1 && plan.every((s) => s.id && s.label));
-  assert.ok(on.findIndex((e) => e.type === 'plan') < on.findIndex((e) => e.type === 'stage' && e.data.id === 'research'));
+  const steps = on.filter((e) => e.type === 'stage' && e.data.id === 'research').map((e) => e.data);
+  assert.ok(steps.some((s) => s.now?.includes('Searching for laptop repair cost')), JSON.stringify(steps));
+  assert.ok(steps.at(-1).done && !steps.at(-1).now);
   assert.deepEqual((await c('PATCH', '/api/prefs', { research: true, recent: ['a:b'], web: true })).json, { open: 'all', research: true, recent: ['a:b'] });
 });
 

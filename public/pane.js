@@ -86,7 +86,7 @@ export async function refreshPreview(keepTab) {
 
 const theme = () => {
   const css = getComputedStyle(document.documentElement);
-  return { dark: document.documentElement.dataset.theme !== 'light', accent: css.getPropertyValue('--g2').trim() || '#a855f7' };
+  return { dark: document.documentElement.dataset.theme !== 'light', accent: css.getPropertyValue('--pick').trim() || '#2b6be0' };
 };
 const waiting = new Map(); // frames of the viewers, with what to send them
 /** A diagram or component in its own sandbox. */

@@ -4,7 +4,7 @@ Every AI. One best answer. A desktop app for Windows and Mac.
 
 ChatGPT, Grok, Nemotron, Kimi, Gemini, GLM, Claude and DeepSeek in one place.
 Sapphire asks several of them at the same time, checks them against each other and gives you one direct answer.
-Switch on Research and it looks things up first.
+Switch on Research and it reads the live web first.
 
 **[Website and downloads](https://bas-makes-stuff.github.io/sapphire/)**
 
@@ -52,7 +52,8 @@ asks for a key at the moment you pick something that needs one. AIs that cost mo
 - **Room in a chat**: the ring at the top right shows how full it is, and one button sums up the start.
 - **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or Nemotron. Sapphire keeps no recording.
 - **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
-- **Deep research** reads more sources and writes a report.
+- **Research** searches at the moment you ask, opens the pages and PDFs, and prefers new ones over old ones. Click a number in the answer to see the words it came from.
+- **Deep research** searches from several sides, looks for what is missing, writes a report, and has another AI check it line by line against the pages.
 - **Build** makes apps with the best builders you have. Sapphire then opens each app, tries its buttons, looks at it on a wide screen and a phone, and has mistakes fixed before you get it. When an idea can go two ways, it asks first. Point at any part to change it, go back to an earlier build, and download the files.
 - **My apps** shows everything you built. Each app opens in its own window and keeps what you enter in it, on your computer.
 - Which AI builds best comes from [Arena's web development board](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) (CC BY 4.0).

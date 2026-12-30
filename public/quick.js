@@ -1,5 +1,5 @@
 /* Quick ask: the small box that opens over other programs. What is asked here is a normal chat in Sapphire. */
-import { h, icon, call, stream, copy, creditNote } from './ui.js';
+import { h, icon, call, stream, copy, creditNote, thinking } from './ui.js';
 import { splitBuild, toCopy } from './answer.js';
 import { dress, themeOf } from './look.js';
 import { markdown } from './md.js';
@@ -32,7 +32,7 @@ function draw() {
   out.replaceChildren(...[
     h('p.quick-asked', answer.asked),
     answer.paid && creditNote(answer.paid),
-    words ? h('div.md', { html: markdown(words, answer.sources) }) : live ? h('div.thinking', h('img.gem-live', { src: '/icon-192.png', alt: '' }), h('span.busy', answer.stage || 'Thinking')) : null,
+    words ? h('div.md', { html: markdown(words, answer.sources) }) : live ? thinking(answer, answer.stage && [answer.stage], () => { if (live) draw(); }) : null,
     answer.error && h('div.problem', h('span', answer.error)),
     !live && h('div.quick-foot', h('small', answer.by), words && answer.text ? h('button.btn.small', { type: 'button', onclick: () => copy(toCopy(answer.text)) }, icon('copy'), 'Copy') : null,
       chat && h('button.btn.small', { type: 'button', onclick: () => call('POST', 'quick', { open: chat }).catch(() => {}) }, icon('open'), 'Open in Sapphire')),

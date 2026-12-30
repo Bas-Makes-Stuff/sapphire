@@ -80,7 +80,7 @@ export async function questionsFor(ctx, asked, helpers, tellPaid) {
     return readQuestions(text);
   } catch (e) { if (ctx.signal.aborted) throw e; return []; } finally { ctx.emit('stage', { id: 'ask', label: 'Read your idea', done: true }); }
 }
-export const inWords = (list) => `Before I build this:\n\n${list.map((x, i) => `${i + 1}. ${x.question} (${x.answers.join(', ')})`).join('\n')}`;
+export const inWords = (list, before = 'Before I build this') => `${before}:\n\n${list.map((x, i) => `${i + 1}. ${x.question} (${x.answers.join(', ')})`).join('\n')}`;
 
 /* ---------- files and edits in an answer ---------- */
 

@@ -25,7 +25,7 @@ const saveRow = (userId, provider, data, hint) =>
   run('INSERT OR REPLACE INTO keys VALUES(?,?,?,?)', userId, provider, encrypt(JSON.stringify(data), `${userId}:${provider}`), hint);
 const dropRow = (userId, provider) => run('DELETE FROM keys WHERE user_id=? AND provider=?', userId, provider);
 
-/** Yields the JSON of each `data:` line of a server-sent event stream. */
+/** Yields the JSON of each `data:` line of a server-sent event stream, and {} for a sign of life. */
 export async function* sse(body) {
   const dec = new TextDecoder();
   let buf = '';
@@ -35,6 +35,7 @@ export async function* sse(body) {
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
+      if (line.startsWith(':')) yield {}; // a comment, which only says that the service is still busy
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (data === '[DONE]') return;

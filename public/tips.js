@@ -6,7 +6,7 @@ import { prefs, savePrefs } from './app.js';
 const TIPS = {
   project: 'Drop files here and every AI in this project can use them.',
   research: 'A report takes a few minutes. You can go on in another chat while it is made.',
-  build: 'The app runs next to the chat. When it shows an error, press Fix it.',
+  build: 'I open every app and fix what breaks before you get it. After that, point at anything in it to change it.',
   temporary: 'Close the tab and this chat is gone, also for memory.',
 };
 

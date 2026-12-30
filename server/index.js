@@ -4,9 +4,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { PUBLIC_DIR, encrypt } from './config.js';
 import { all, get, run, today, transaction } from './db.js';
-import { PROVIDERS, offered, openProviders, modelsFor, testKey, forgetList, forSmallJobs, openrouterUsage } from './providers.js';
+import { PROVIDERS, buildRank, offered, openProviders, modelsFor, testKey, forgetList, forSmallJobs, openrouterUsage } from './providers.js';
 import * as plans from './plans.js';
-import { answer, parseFiles, safePath, stripFiles, measure, RULES } from './engine.js';
+import { answer, measure, RULES } from './engine.js';
+import { applyAnswer, difference, parseFiles, safePath, settle, stripFiles } from './build.js';
 import { smallJob } from './job.js';
 import { filesOf, filesByAge, saveFile, removeFile, versionsOf, versionOf, adopt } from './files.js';
 import { historyOf, messagesOf, compact, uncompact, addUse, useOfProject } from './context.js';
@@ -21,6 +22,7 @@ import * as memory from './memory/store.js';
 import { learn } from './memory/extract.js';
 import * as updates from './updates.js';
 import * as backup from './backup.js';
+import * as apps from './apps.js';
 import { mergePrefs } from './prefs.js';
 import { spending, limitNote } from './spend.js';
 import { HttpError, ProviderError } from './errors.js';
@@ -79,15 +81,55 @@ function told(e) {
 /* ---------- previews of built apps ----------
    Each preview gets an unguessable address and runs in a sandbox with no access
    to Sapphire's session, chats or keys. */
-const previews = new Map(); // token -> { chatId, closed, older: { path, content } }
+const previews = new Map(); // token -> { chatId, closed, older: { path, content }, files, store, missing }
+const drafts = new Map(); // chat -> the files of an app that is still being tested
 
-const SHIM = `<script>(()=>{const mem=()=>{const m=new Map();return{getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}};for(const n of['localStorage','sessionStorage']){try{window[n].length}catch{Object.defineProperty(window,n,{value:mem()})}}const tell=t=>parent.postMessage({sapphirePreview:true,error:String(t).slice(0,600)},'*');addEventListener('error',e=>tell(e.message?e.message+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':''):'Could not load '+(e.target&&(e.target.src||e.target.href)||'a file').split('/').pop()),true);addEventListener('unhandledrejection',e=>tell(e.reason&&e.reason.message||e.reason))})()</script>`;
+/* What every page in the preview starts with. It gives the app a storage of its own, which Sapphire keeps in its library,
+   tells about mistakes, and lets the user point at a part of the app. */
+const shim = (store) => `<script>(()=>{const tell=d=>parent.postMessage({sapphirePreview:true,...d},'*');const mem=(first,changed)=>{const m=new Map(Object.entries(first));return{getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{k=String(k);v=String(v);let n=k.length+v.length;for(const[a,b]of m)if(a!==k)n+=a.length+b.length;if(n>5e6)throw new DOMException('The storage of this app is full.','QuotaExceededError');m.set(k,v);changed(m)},removeItem:k=>{m.delete(String(k));changed(m)},clear:()=>{m.clear();changed(m)},key:i=>[...m.keys()][i]??null,get length(){return m.size}}};let t;const keep=m=>{clearTimeout(t);t=setTimeout(()=>tell({store:Object.fromEntries(m)}),60)};const saved=${JSON.stringify(store || {}).replace(/</g, '\\u003c')};for(const n of['localStorage','sessionStorage']){try{window[n].length}catch{Object.defineProperty(window,n,{value:n==='localStorage'?mem(saved,keep):mem({},()=>{})})}}const wrong=t=>tell({error:String(t).slice(0,600)});addEventListener('error',e=>wrong(e.message?e.message+(e.filename?' ('+e.filename.split('/').pop()+':'+e.lineno+')':''):'Could not load '+(e.target&&(e.target.src||e.target.href)||'a file').split('/').pop()),true);addEventListener('unhandledrejection',e=>wrong(e.reason&&e.reason.message||e.reason));${POINT}})()</script>`;
+
+/** Pointing at a part of the app: it gets a frame under the mouse, and a click tells which one it was instead of using it. */
+const POINT = `
+let frame, on = false, last;
+const stop = () => { on = false; frame?.remove(); frame = null; document.documentElement.style.cursor = ''; };
+const name = (e) => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].slice(0, 2).map((c) => '.' + c).join('');
+addEventListener('message', (e) => {
+  if (e.source !== parent || e.data?.sapphirePoint === undefined) return;
+  if (!e.data.sapphirePoint) { stop(); return; }
+  on = true;
+  document.documentElement.style.cursor = 'crosshair';
+  if (frame) return;
+  frame = document.createElement('div');
+  frame.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #8b5cf6;background:rgb(139 92 246/.16);border-radius:6px;display:none';
+  document.documentElement.append(frame);
+});
+addEventListener('mousemove', (e) => {
+  if (!on) return;
+  last = document.elementFromPoint(e.clientX, e.clientY);
+  if (!last) return;
+  const r = last.getBoundingClientRect();
+  Object.assign(frame.style, { display: 'block', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 'px', height: r.height + 'px' });
+}, true);
+for (const n of ['pointerdown', 'pointerup', 'mousedown', 'mouseup']) addEventListener(n, (e) => { if (on) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+addEventListener('click', (e) => {
+  if (!on) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const x = last || e.target;
+  const up = [];
+  stop();
+  for (let p = x; p && p !== document.documentElement && up.length < 4; p = p.parentElement) up.unshift(name(p));
+  tell({ point: { at: up.join(' > '), text: (x.innerText || x.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 60), html: x.outerHTML.slice(0, 700) } });
+}, true);
+addEventListener('keydown', (e) => { if (on && e.key === 'Escape') { stop(); tell({ point: null }); } }, true);
+`;
 
 function servePreview(res, origin, token, rest) {
   const p = previews.get(token);
   const file = decodeURIComponent(rest || 'index.html') || 'index.html';
-  const row = p?.older?.path === file ? p.older : p && get('SELECT content FROM files WHERE chat_id=? AND path=?', p.chatId, file);
-  if (!row) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
+  const row = p?.older?.path === file ? p.older : p?.files ? p.files.has(file) && { content: p.files.get(file) } : p && get('SELECT content FROM files WHERE chat_id=? AND path=?', p.chatId, file);
+  if (!row) { p?.missing?.add(file); return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' }); }
+  const SHIM = shim(p.store);
   let body = row.content;
   if (/\.html?$/i.test(file)) body = /<head[^>]*>/i.test(body) ? body.replace(/<head[^>]*>/i, (t) => t + SHIM) : /<!doctype[^>]*>/i.test(body) ? body.replace(/<!doctype[^>]*>/i, (t) => t + SHIM) : SHIM + body;
   const own = `${origin}/preview/${token}/`;
@@ -180,6 +222,27 @@ const learning = new Map(); // answer -> { chat, done }
 /** Waits a moment for what other chats are still teaching. In the same chat the words themselves are sent along. */
 const settled = (chat, ms) => Promise.race([Promise.allSettled([...learning.values()].filter((x) => x.chat !== chat).map((x) => x.done)), new Promise((r) => { setTimeout(r, ms).unref(); })]);
 
+/** Opens an app nobody saw yet in the hidden window of the desktop app, and tells what went wrong there. */
+async function tryOut(files, origin, signal, data) {
+  const seen = await openOnce(files, origin, signal);
+  if (seen.problems.length || !Object.keys(data).length) return seen;
+  // It works when it is empty. It also has to work with what the user already has in it. Those pictures and words stay here.
+  const { problems } = await openOnce(files, origin, signal, data);
+  const mine = (p) => p.replace(/pressing ".*?"(?=:)/s, 'pressing a button').replace(/(\.\.\.)?"[^]*"(\.\.\.)?(?= is not valid JSON)/, 'The text');
+  return { ...seen, problems: problems.map((p) => `With the data that is already in the app, from before this change: ${mine(p)}`) };
+}
+async function openOnce(files, origin, signal, store) {
+  const token = crypto.randomBytes(18).toString('base64url');
+  const missing = new Set();
+  previews.set(token, { files, missing, store });
+  try {
+    const seen = await desktop.tester.look(`${origin}/preview/${token}/index.html`, signal);
+    return { ...seen, problems: [...[...missing].filter((f) => !/favicon|\.map$/.test(f)).map((f) => `The app asks for ${f}, but there is no such file.`), ...seen.problems] };
+  } finally { previews.delete(token); }
+}
+/** The part of the app the user pointed at. */
+const pointOf = (p) => (p && typeof p.at === 'string' && typeof p.html === 'string' ? { at: p.at.slice(0, 300), text: String(p.text || '').slice(0, 60), html: p.html.slice(0, 700) } : undefined);
+
 async function streamAnswer(user, body, res) {
   const prefs = JSON.parse(user.prefs || '{}');
   const text = String(body.text || '').trim();
@@ -202,7 +265,7 @@ async function streamAnswer(user, body, res) {
       const r = run('INSERT INTO chats(user_id,title,mode,created,updated,project_id,temporary) VALUES(?,?,?,?,?,?,?)', user.id, titleFrom(text || 'Picture'), mode, now, now, project, temporary ? 1 : 0);
       chat = chatOf(user, r.lastInsertRowid);
     }
-    run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || 'Look at this picture.', JSON.stringify(images.length ? { images } : {}), now);
+    run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || 'Look at this picture.', JSON.stringify({ ...(images.length ? { images } : {}), point: mode === 'build' ? pointOf(body.point) : undefined }), now);
   }
 
   const tell = eventsTo(res);
@@ -211,7 +274,11 @@ async function streamAnswer(user, body, res) {
   const saved = { text: '', think: '', panel: [], sources: [], model: null, stage: null, cost: 0, in: 0, out: 0 };
   const emit = (type, data) => {
     if (type === 'use') { saved.in += data.in; saved.out += data.out; return; }
+    if (type === 'built') { saved.built = data; drafts.set(chat.id, data.all); tell('draft', [...data.all].map(([path, content]) => ({ path, content }))); return; }
     if (type === 'text') saved.text += data;
+    else if (type === 'whole') saved.text = data;
+    else if (type === 'check') saved.check = data;
+    else if (type === 'questions') saved.questions = data;
     else if (type === 'think') saved.think += data;
     else if (type === 'sources') saved.sources = data;
     else if (type === 'model') { saved.model = data; }
@@ -248,7 +315,7 @@ async function streamAnswer(user, body, res) {
     const known = await modelsFor(user.id);
     const out = await answer({
       ...ctx, userId: user.id, model, appNow: () => appNow({ version: updates.VERSION, platform: process.platform, prefs, providers: providersFor(user, known), models: known, mode, model, problem }), effort: body.effort, web: mode === 'research' || Boolean(body.web),
-      signal, emit,
+      signal, emit, test: mode === 'build' && desktop.tester ? (files) => tryOut(files, `http://127.0.0.1:${res.socket.localPort}`, signal, apps.dataOf(chat.id)) : undefined, mayAsk: !body.redo,
     });
     notes = out.notes;
     offer = out.offer;
@@ -259,6 +326,7 @@ async function streamAnswer(user, body, res) {
       need = e.need;
     }
   }
+  drafts.delete(chat.id);
   const warning = limitNote(spentBefore, spending(user.id));
   if (warning) notes = [...notes, warning];
   addUse(chat.id, saved);
@@ -266,10 +334,16 @@ async function streamAnswer(user, body, res) {
   if (get('SELECT id FROM chats WHERE id=?', chat.id) && (saved.text || !signal.aborted)) {
     if (mode !== 'build' && !signal.aborted) saved.text = adopt(saved.text, ctx.files);
     saved.text = progress(saved.text); // ticks the steps the AI finished
-    const { files, deletes } = parseFiles(saved.text);
+    let { files, deletes } = parseFiles(saved.text);
+    if (mode === 'build') {
+      // Stopped or broken off before it was put together: what is complete still counts.
+      if (!saved.built) { const had = new Map(ctx.files.map((f) => [f.path, f.content])); saved.built = difference(had, applyAnswer(had, saved.text).files); }
+      ({ files, deletes } = saved.built);
+      saved.text = settle(saved.text, saved.built);
+    }
     const meta = {
       model: saved.model?.name, think: saved.think || undefined, sources: saved.sources.length ? saved.sources : undefined,
-      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, paid: saved.paid, error, need, offer,
+      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, paid: saved.paid, check: saved.check, questions: saved.questions, error, need, offer,
       stopped: signal.aborted || undefined, ms: Date.now() - started, files: files.length ? files.map((f) => f.path) : undefined,
       tokens: saved.in ? { in: saved.in, out: saved.out } : undefined, passages: ctx.knowledge?.passages.length ? ctx.knowledge.passages.map(({ id, file, place }) => ({ id, file, place })) : undefined,
     };
@@ -279,6 +353,7 @@ async function streamAnswer(user, body, res) {
       run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat.id);
       return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify(meta), Date.now()).lastInsertRowid);
     });
+    if (files.length || deletes.length) desktop.apps?.changed(chat.id);
     if (remembers && !body.redo && text && !signal.aborted) {
       learning.set(id, { chat: chat.id, done: learn({ userId: user.id, message: text, source: saved.model?.name || null, models: () => (error ? [] : forSmallJobs(user.id, saved.model?.id)) }).catch((e) => { console.error(e); return []; }) });
       setTimeout(() => learning.delete(id), 12e4).unref();
@@ -305,7 +380,37 @@ const theUser = () => get('SELECT * FROM users ORDER BY id LIMIT 1');
 const publicUser = (u) => u && { name: u.name, prefs: JSON.parse(u.prefs) };
 
 let writing = 0; // answers being written right now
-let desktop = {}; // what the app around this server can do, such as the shortcut for Quick ask
+let desktop = {}; // what the app around this server can do: the shortcut for Quick ask, trying out apps from Build, and windows for them
+
+/** The address of an app or page. A new one ends the one before it. */
+function previewAt(chat, file, version) {
+  if (previews.size > 200) previews.clear();
+  const token = crypto.randomBytes(18).toString('base64url');
+  for (const [t, p] of previews) if (p.chatId === chat.id) previews.delete(t);
+  const older = version ? versionOf(chat.id, String(file), Number(version)) : undefined;
+  const build = chat.mode === 'build';
+  previews.set(token, { chatId: chat.id, closed: !build, files: drafts.get(chat.id), store: build && older == null ? apps.dataOf(chat.id) : undefined, older: older == null ? undefined : { path: String(file), content: older } });
+  return `/preview/${token}/${encodeURI(file || 'index.html')}`;
+}
+/** A picture of the app as it starts, without what the user keeps in it. */
+async function takePicture(chat, origin) {
+  const token = crypto.randomBytes(18).toString('base64url');
+  previews.set(token, { chatId: null, files: new Map(filesOf(chat.id).map((f) => [f.path, f.content])) });
+  try { return await desktop.tester.picture(`${origin}/preview/${token}/index.html`); } finally { previews.delete(token); }
+}
+/** Puts all files back to how they were after one answer. Newer versions stay, so this can be undone too. */
+function goBack(chat, messageId) {
+  const m = get("SELECT id, created FROM messages WHERE id=? AND chat_id=? AND role='assistant'", Number(messageId), chat.id);
+  if (!m) throw new HttpError(404, 'That answer is gone.');
+  transaction(() => {
+    for (const { path: p, first } of all('SELECT path, min(n) AS first FROM versions WHERE chat_id=? GROUP BY path', chat.id)) {
+      const then = get('SELECT content FROM versions WHERE chat_id=? AND path=? AND created<=? ORDER BY n DESC LIMIT 1', chat.id, p, m.created);
+      if (then && then.content !== null) saveFile(chat.id, p, then.content, 'you');
+      else if (then || first === 1) removeFile(chat.id, p, 'you'); // it did not exist yet
+    }
+  });
+  return filesOf(chat.id);
+}
 
 async function api(req, res, url, origin) {
   const parts = url.pathname.split('/').slice(2);
@@ -315,7 +420,7 @@ async function api(req, res, url, origin) {
   const json = () => readJson(req);
 
   if (!fromApp(req)) throw new HttpError(401, 'Open Sapphire from its own window.');
-  if (route === 'GET state') return send(res, 200, { user: publicUser(theUser()) || null, platform: process.platform, rules: RULES, quick: desktop.quick?.state() });
+  if (route === 'GET state') return send(res, 200, { user: publicUser(theUser()) || null, platform: process.platform, rules: RULES, quick: desktop.quick?.state(), apps: Boolean(desktop.apps) });
   if (route === 'POST user') {
     const body = await json();
     const name = cleanName(body.name);
@@ -355,7 +460,7 @@ async function api(req, res, url, origin) {
   if (route === 'GET models') {
     const models = await modelsFor(user.id);
     const providers = providersFor(user, models);
-    return send(res, 200, { models, providers, voice: voiceService(user.id) });
+    return send(res, 200, { models: models.map((x) => ({ ...x, build: buildRank(x) })), providers, voice: voiceService(user.id) });
   }
   if (route === 'GET openrouter') return send(res, 200, await openrouterUsage(user.id).catch(() => ({})));
   if (a === 'keys' && b && Object.hasOwn(PROVIDERS, b) && b !== 'ollama' && PROVIDERS[b].plan !== 'open') {
@@ -453,6 +558,28 @@ async function api(req, res, url, origin) {
   }
   if (route === 'GET github/repos') return send(res, 200, await github.repos(user.id));
   if (route === 'POST github/open') return send(res, 200, await github.open(user.id, (await json()).repo));
+  if (route === 'GET apps') return send(res, 200, apps.list(user.id));
+  if (a === 'apps' && b) {
+    const chat = chatOf(user, b);
+    if (M === 'GET' && c === 'picture') {
+      const jpeg = desktop.tester?.picture && await apps.pictureOf(chat.id, () => takePicture(chat, origin));
+      if (!jpeg) throw new HttpError(404, 'There is no picture of this app.');
+      return send(res, 200, Buffer.from(jpeg), { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=31536000, immutable' });
+    }
+    if (M === 'PUT' && c === 'data') { apps.keepData(chat.id, (await json()).data); return send(res, 200, {}); }
+    // An open window would save the old data again, so that closes first.
+    if (M === 'DELETE' && c === 'data') { await desktop.apps?.close(chat.id); apps.clearData(chat.id); return send(res, 200, {}); }
+    if (M === 'PATCH' && !c) { apps.rename(chat.id, cleanName((await json()).name)); return send(res, 200, {}); }
+    if (M === 'POST' && c === 'close') { await json(); await desktop.apps?.close(chat.id); return send(res, 200, {}); }
+    if (M === 'POST' && c === 'open' && desktop.apps) {
+      await json();
+      const { name } = apps.one(chat.id);
+      apps.used(chat.id);
+      await desktop.apps.open(chat.id, name);
+      return send(res, 200, {});
+    }
+    throw new HttpError(404, 'Not found.');
+  }
   if (a === 'chats' && b) {
     const chat = chatOf(user, b);
     if (c === 'github') {
@@ -470,19 +597,14 @@ async function api(req, res, url, origin) {
         return send(res, 200, out);
       }
     }
-    if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id), files: filesOf(chat.id) });
+    if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id), files: filesOf(chat.id), kept: Object.keys(apps.dataOf(chat.id)).length > 0, windowed: Boolean(desktop.apps?.isOpen(chat.id)) });
     if (M === 'GET' && c === 'zip') {
       const name = chat.title.replace(/[^\w -]+/g, '').trim() || 'project';
       return send(res, 200, zip(filesOf(chat.id)), { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}.zip"` });
     }
     if (M === 'POST' && c === 'preview') {
       const { path: file, version } = await json();
-      if (previews.size > 200) previews.clear();
-      const token = crypto.randomBytes(18).toString('base64url');
-      for (const [t, p] of previews) if (p.chatId === chat.id) previews.delete(t);
-      const older = version ? versionOf(chat.id, String(file), Number(version)) : undefined;
-      previews.set(token, { chatId: chat.id, closed: chat.mode !== 'build', older: older == null ? undefined : { path: String(file), content: older } });
-      return send(res, 200, { url: `/preview/${token}/${encodeURI(file || 'index.html')}` });
+      return send(res, 200, { url: previewAt(chat, file, version) });
     }
     if (M === 'PATCH' && c === 'messages') {
       const { from, to, nth, keep } = await json();
@@ -494,13 +616,16 @@ async function api(req, res, url, origin) {
       run('UPDATE messages SET content=? WHERE id=?', next, m.id);
       return send(res, 200, {});
     }
+    if (M === 'POST' && c === 'back') { const files = goBack(chat, (await json()).message); desktop.apps?.changed(chat.id); return send(res, 200, files); }
     if (M === 'GET' && c === 'versions') return send(res, 200, versionsOf(chat.id, url.searchParams.get('path') || ''));
     if (M === 'PUT' && c === 'files') {
       const { path: name, content } = await json();
       const file = safePath(name);
       if (!file || typeof content !== 'string') throw new HttpError(400, 'That file name does not work.');
       if (content.length > 2e6) throw new HttpError(413, 'That is too long.');
-      return send(res, 200, { path: file, n: saveFile(chat.id, file, content, 'you') });
+      const n = saveFile(chat.id, file, content, 'you');
+      desktop.apps?.changed(chat.id);
+      return send(res, 200, { path: file, n });
     }
     if (M === 'GET' && c === 'context') {
       const { past, ctx } = bagFor(user, chat, JSON.parse(user.prefs || '{}'));
@@ -522,6 +647,7 @@ async function api(req, res, url, origin) {
       return send(res, 200, {});
     }
     if (M === 'DELETE') {
+      await desktop.apps?.close(chat.id);
       dropPictures(user, chat);
       run('DELETE FROM chats WHERE id=?', chat.id);
       return send(res, 200, {});
@@ -582,8 +708,8 @@ async function handle(req, res) {
 
 /** Starts the app's private server on this computer only. `open` is the address that lets the app's window in.
     The installed app passes `install`, which turns on updates. */
-export function start(port = 0, { install, quick } = {}) {
-  desktop = { quick };
+export function start(port = 0, { install, quick, tester, apps: windows } = {}) {
+  desktop = { quick, tester, apps: windows };
   quick?.set(Boolean(theUser()) && JSON.parse(theUser().prefs).quick !== false);
   if (install) updates.startUpdates({ install, auto: () => JSON.parse(theUser()?.prefs || '{}').updates !== false });
   const server = http.createServer((req, res) => {

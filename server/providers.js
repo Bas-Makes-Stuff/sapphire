@@ -117,6 +117,17 @@ const CATALOG = [
   m('deepseek', 'deepseek-flash', 'DeepSeek V4.1 Flash', 85, { efforts: ['low', 'high', 'max'] }),
 ];
 
+/* How well they build web pages and apps: Arena's web development board of 29 December 2026, where people pick the
+   better of two apps without knowing who made them. https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset
+   For a model that isn't on it yet, the version just before it counts. */
+const BOARD = {
+  'gpt-6-3-astra': 1933, 'claude-opus-5-6': 1914, opus: 1914, 'claude-fable-5-2': 1816, fable: 1816, 'gpt-6-2-astra': 1778, 'kimi-k3-2-flash': 1772, 'claude-sonnet-5-6': 1769, sonnet: 1769,
+  'gemini-4-neon': 1760, 'gemini-4-carbon': 1758, 'gpt-6-2-sol': 1756, 'gemini-helium': 1754, 'gpt-6-1-sol': 1750, 'gemini-4-hydrogen': 1698, 'gpt-6-1-terra': 1694, 'glm-5-4': 1693, 'kimi-k3-1-pro': 1682,
+  'deepseek-v4-1-flash': 1657, 'deepseek-flash': 1657, 'grok-4-7': 1641, 'glm-5-3': 1620, 'grok-4-6': 1619, 'glm-5-3-flash': 1612, 'gemini-3-8-flash': 1585, 'deepseek-v4-pro': 1582,
+};
+/** The rank of a model for Build, on the same scale as its normal one. One that isn't on the board starts a little lower. */
+export const buildRank = (x) => { const score = BOARD[spelled(x.model)]; return score ? 100 - (1933 - score) / 20 : x.rank - 6; };
+
 /* Services add models all the time. One that is at least as new as the newest above joins the list by itself.
    Only names known to be free count as free, anything else is marked as paid. */
 const FOUND = {
@@ -367,7 +378,7 @@ async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) 
     if (u) yield { used: { in: u.prompt_tokens || 0, out: Math.max(u.completion_tokens || 0, (u.total_tokens || 0) - (u.prompt_tokens || 0)) }, cost: x.provider === 'openrouter' && u.cost > 0 ? u.cost : undefined };
     if (j.error) throw new ProviderError(Number(j.error.code) === 429 ? 'limit' : 'down', String(j.error.message || 'The stream broke.').slice(0, 240));
     const d = j.choices?.[0]?.delta;
-    if (!d) continue;
+    if (!d) { yield {}; continue; }
     const think = d.reasoning_content || d.reasoning || (d.reasoning_details || []).map((r) => r.text || r.summary || '').join('');
     if (think) yield { think };
     // Some open models write their thinking inline between <think> tags.
@@ -397,12 +408,12 @@ async function* claudeStream(x, key, msgs, effort, signal) {
   try {
     // If a safety check declines the request, Anthropic retries it on a fallback model.
     const stream = client.beta.messages.stream({
-      model: x.model, max_tokens: 64000, system: system || undefined, messages,
+      model: x.model, max_tokens: 128000, system: system || undefined, messages,
       thinking: { type: 'adaptive', display: 'summarized' }, ...(effort ? { output_config: { effort } } : {}),
       betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     }, { signal });
     for await (const ev of stream) {
-      if (ev.type !== 'content_block_delta') continue;
+      if (ev.type !== 'content_block_delta') { yield {}; continue; }
       if (ev.delta.type === 'text_delta') yield { text: ev.delta.text };
       else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) yield { think: ev.delta.thinking };
     }
@@ -417,7 +428,7 @@ async function* claudeStream(x, key, msgs, effort, signal) {
 }
 
 const IDLE_MS = 90e3;
-const PLAN_IDLE_MS = 300e3; // plan models may think for minutes without sending anything
+const PLAN_IDLE_MS = 300e3; // plan models may think for minutes without sending anything, and so may others while they build
 
 /** The level this model has that comes closest to the one asked for, the higher one when two are as close. */
 function effortFor(x, effort) {
@@ -426,10 +437,10 @@ function effortFor(x, effort) {
 }
 
 /** Runs one model. onText/onThink get pieces as they arrive. Returns the full text. */
-export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, backups, startMs } = {}) {
+export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, backups, startMs, patient } = {}) {
   if (isPaid(x) && overLimit(userId)) throw new ProviderError('spent', limitText(userId));
   const idle = new AbortController();
-  const wait = x.plan ? PLAN_IDLE_MS : IDLE_MS;
+  const wait = x.plan || (patient && isPaid(x)) ? PLAN_IDLE_MS : patient ? 2 * IDLE_MS : IDLE_MS;
   let timer = setTimeout(() => idle.abort(), (x.open && startMs) || wait);
   const both = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
   let text = '';

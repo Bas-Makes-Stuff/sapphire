@@ -1,4 +1,4 @@
-import { PROVIDERS, modelsFor, available, runOne, runFirst, keyFor, cooldownOf, openSpent } from './providers.js';
+import { PROVIDERS, modelsFor, available, buildRank, runOne, runFirst, keyFor, cooldownOf, openSpent } from './providers.js';
 import { countUse } from './db.js';
 import { isPaid, priceOf } from './spend.js';
 import { isChange, isGreeting, jobOf, makesThing, smallJob } from './job.js';
@@ -7,6 +7,7 @@ import { memoryBlock } from './memory/inject.js';
 import { MAP, aboutApp, guideBlock } from './guide.js';
 import { tokens, tokensOf } from './tokens.js';
 import { block as githubBlock } from './github.js';
+import { BUILD, GO_ON, cutOffAt, finish, inWords, join, planOrder, questionsFor } from './build.js';
 
 /* ---------- web research ---------- */
 
@@ -111,23 +112,6 @@ const NO_SOURCES = 'There are no web sources for this message, so do not write b
 const THINK = 'Before you answer, work out what the user really wants to know. Check sums, dates, names and logic step by step, and look for a catch in questions that seem simple. Then give only the result, and the one reason that matters. If you are not sure about something, say so in a few words instead of guessing.';
 const FORMAT = 'Make every answer easy to scan. Write short paragraphs of one to three sentences, with an empty line between them and one idea in each. Use a list for three or more things of the same kind, with one short line for each. Use a table to compare things on several points. Use short headings only when an answer has several parts. Put at most a few key words in bold. A one-line answer needs none of this.';
 const CITE = 'Support facts from the web sources with their numbers in square brackets, like [2], right after the claim. Only cite sources that say it.';
-
-const BUILD = `You are the builder inside Sapphire, a desktop app. You turn requests into complete, working apps and scripts.
-
-Write every file in this exact form, with no code fences around it:
-<file path="index.html">
-full file content
-</file>
-
-Rules:
-- Always give the complete content of each file you create or change. Never shorten with "rest stays the same".
-- When files already exist, output only the ones you change. To remove a file write <delete path="old.js"/>.
-- For anything visual, make a web app whose start page is index.html, using plain HTML, CSS and JavaScript in separate files with relative paths. It runs in a live preview with no build step and no server. Make it look polished and work on small screens.
-- For scripts (Python, PowerShell, Node and so on), write the script file, and say in one line how to run it.
-- No placeholders, no TODOs, no fake data passed off as real. Handle errors and empty states.
-- Never put API keys or passwords in the code.
-- When it takes three or more steps, start with a checklist: a bold line that names what you are building, then one line "- [ ] step" for each step, naming the files it makes. Right after you finish a step, write <done step="1"/> with its number on a line of its own. No checklist for a small change.
-- Besides the checklist, write at most three short sentences outside the file blocks: what you made and anything the user must know. Do not explain the code unless asked.`;
 
 /** For chats and reports: things to keep or look at become a file, which opens in a pane next to the chat. */
 const FILE_RULE = `You can make files. When the user asks for something to keep, view or use, such as a document, diagram, chart, drawing, table of data, web page or interactive component, write it like this:
@@ -271,14 +255,17 @@ async function research(ctx, helpers) {
   return sources;
 }
 
-/** How many AIs Fusion asks. Building takes a plan from one and the work from another. */
+/** How many AIs Fusion asks. Building takes plans from some and the work from another. */
 const PANEL = 3;
 /** An AI this far behind the best one only gets in the way when stronger ones can answer. */
 const WEAK = 12;
 /** Dollars for a million tokens out. Dearer AIs, such as Claude and ChatGPT, are only for Build. */
 const SMALL_PRICE = 5;
-/** For Fusion the cheaper of two paid AIs that are as good wins. In a chat it also has to be clearly better than a free one. */
-const weighed = (x, build) => (isPaid(x) ? { ...x, rank: x.rank - (build ? 0 : 1.5) - priceOf(x)[1] / 16 } : x);
+/** For Fusion the cheaper of two paid AIs that are as good wins. In a chat it also has to be clearly better than a free one.
+    Only for a new app the price doesn't matter: the best builder makes it. */
+const weighed = (x, build, fresh) => (isPaid(x) && !(build && fresh) ? { ...x, rank: x.rank - (build ? 0 : 1.5) - priceOf(x)[1] / 16 } : x);
+/** How hard the AI that builds thinks, when the user leaves that to Sapphire: a new app is worth waiting for, a new color is not. */
+const careFor = (fresh, asked) => (fresh ? 'xhigh' : asked.split('\n[In the preview')[0].length < 90 && !/\b(bug|error|broken|crash|wrong|doesn'?t|not work|werkt niet|fout|kapot)/i.test(asked) ? 'medium' : 'high');
 /** Tells the page which AIs may cost credit, before they are asked. */
 function tellPaid(ctx, ...list) {
   const had = ctx.paid ||= [];
@@ -331,14 +318,15 @@ async function askPanel(ctx, panel, system, spares, writer) {
   ctx.emit('panel', [...panel.map((x) => ({ id: x.id, name: x.name, state: 'working' })), seat].filter(Boolean));
   tellPaid(ctx, writer, ...panel);
   const ask = ctx.mode === 'build'
-    ? `${system}\n\nFor this step do NOT write files. Reply with a short plan for the best version of what was asked: features, file list, design direction and the likely pitfalls. Under 250 words.`
+    ? null
     : ctx.prefs.usage === 'full' ? system
       : `${system}\n\nThis is a draft for another AI that writes the final answer. ${ctx.mode === 'research' ? 'Give only the key findings with their source numbers, at most 350 words.' : `Give only the substance, at most ${big ? 400 : (ctx.prefs.style || 'direct') === 'direct' ? 180 : 300} words.`} Write no files, say what should be in them.`;
-  const answers = await Promise.all(panel.map(async (first) => {
+  const answers = await Promise.all(panel.map(async (first, i) => {
     let x = first;
+    const order = ask ?? `${system}\n\n${planOrder(i)}`;
     for (;;) {
       try {
-        const text = await runOne(ctx.userId, x, [{ role: 'system', content: ask }, ...ctx.history], { effort: quick ? 'low' : ctx.effort || (ctx.mode === 'chat' ? 'medium' : undefined), onCost: (c) => ctx.emit('cost', c), onUse: (u) => ctx.emit('use', u), signal: AbortSignal.any([ctx.signal, late.signal, AbortSignal.timeout(quick ? QUICK_MS : PANEL_MS)]) });
+        const text = await runOne(ctx.userId, x, [{ role: 'system', content: order }, ...ctx.history], { effort: quick ? 'low' : ctx.effort || (ctx.mode === 'research' ? undefined : 'medium'), onCost: (c) => ctx.emit('cost', c), onUse: (u) => ctx.emit('use', u), signal: AbortSignal.any([ctx.signal, late.signal, AbortSignal.timeout(quick ? QUICK_MS : PANEL_MS)]) });
         ctx.emit('panelist', { id: first.id, state: 'done', text });
         if (++answered === enough && panel.length > enough) setTimeout(() => late.abort(), Math.max(LATE_MS, (Date.now() - began) / 2)).unref();
         return { x, text };
@@ -364,7 +352,7 @@ async function askPanel(ctx, panel, system, spares, writer) {
 
 function mergePrompt(ctx, good) {
   const drafts = good.map((a, i) => `<draft n="${i + 1}">\n${a.text}\n</draft>`).join('\n');
-  if (ctx.mode === 'build') return `Independent plans from other experts:\n${drafts}\n\nTake the best ideas, drop the weak ones, and now build it. Write the files.`;
+  if (ctx.mode === 'build') return `Independent plans from other experts:\n${drafts}\n\nTake the best ideas, drop the weak ones, settle on one clear design, and now build it. Write the files.`;
   return `${good.length === 1 ? 'An independent draft from another AI' : `Independent drafts from ${good.length} different AIs`}, for the user's last message:\n${drafts}\n\nWrite the single best answer. Check ${good.length === 1 ? 'the draft against what you know' : 'the drafts against each other'}${ctx.sources.length ? ' and against the web sources' : ''}: solve it yourself first, keep what is right, fix or drop what is wrong, and prefer evidence over majority. If they disagree on something that matters and it can't be settled, say what is uncertain in one sentence. Do not mention drafts, AIs or this process. If the user asked for something that belongs in a file, write the complete file.${ctx.mode === 'chat' && (ctx.prefs.style || 'direct') === 'direct' ? ' Outside a file, keep it as short as the question allows.' : ''}`;
 }
 
@@ -410,14 +398,28 @@ function oneIsEnough(ctx, asked, job, vision, help) {
 }
 const unique = (list) => list.filter((x, i) => x && list.findIndex((y) => y?.id === x.id) === i);
 
+/** Has the rest written when an app stops in the middle of a file, because it was too long or the connection broke. */
+async function complete(ctx, out, msgs, candidates) {
+  for (let i = 0; i < 3 && cutOffAt(out.text) >= 0; i++) {
+    ctx.emit('stage', { id: 'rest', label: 'Writing the rest' });
+    const more = await runFirst(ctx.userId, unique([out.model, ...candidates]), [...msgs, { role: 'assistant', content: out.text }, { role: 'user', content: GO_ON }], {
+      effort: 'low', patient: true, signal: ctx.signal, onModel: (x) => tellPaid(ctx, x), onCost: (c) => ctx.emit('cost', c), onUse: (u) => ctx.emit('use', u),
+    }).catch((e) => { if (ctx.signal.aborted) throw e; return e.partial ? { text: e.partial } : null; });
+    if (!more) break;
+    out.text = join(out.text, more.text);
+    ctx.emit('whole', out.text);
+  }
+}
+
 async function run(ctx) {
   const { images, content: asked } = lastUser(ctx.history);
   const vision = Boolean(images?.length);
   const full = ctx.prefs.usage === 'full';
   const fusion = ctx.model === 'fusion';
   const build = ctx.mode === 'build';
+  const fresh = !ctx.files.length;
   const job = ctx.job = jobOf(ctx);
-  const load = async () => { const list = await modelsFor(ctx.userId); return fusion ? list.map((x) => weighed(x, build)) : list; };
+  const load = async () => { const list = (await modelsFor(ctx.userId)).map((x) => (build ? { ...x, rank: buildRank(x) } : x)); return fusion ? list.map((x) => weighed(x, build, fresh)) : list; };
   let models = await load();
   // Who can answer and step in. What costs money per question only when the user allowed that. Build gets the big ones.
   // A chat gets one small one at most: for a big job, or when everything else is weak or at its limit.
@@ -464,12 +466,23 @@ async function run(ctx) {
   const writer = panel.length > 1 && !single && !full ? strongest : null;
   const drafters = panel.length < 2 || single ? [] : writer ? panel.filter((x) => x.id !== writer.id).slice(0, PANEL - 1) : panel;
   const web = ctx.web && !help;
+  if (build && !vision) {
+    // A free AI can judge this. Only when there is none does the cheapest other one do it.
+    const list = await questionsFor(ctx, asked, unique([picked, ...free.filter((x) => x.free), panel.length && lightest(panel)]), tellPaid);
+    if (list.length) {
+      ctx.offer = undefined; // that comes with the app
+      ctx.emit('questions', list);
+      ctx.emit('text', inWords(list));
+      return { text: inWords(list), notes: [] };
+    }
+  }
   if (picked || single || panel.length < 2) tellPaid(ctx, picked || strongest);
 
   ctx.emit('plan', [
     web && (ctx.mode === 'research' || full || !smallJob(asked)) && { id: 'research', label: 'Search the web' },
     drafters.length && { id: 'panel', label: `Ask ${drafters.length + (writer ? 1 : 0)} AIs` },
     { id: 'write', label: ctx.mode === 'build' ? 'Build it' : drafters.length ? 'Combine the best parts' : 'Write the answer' },
+    build && ctx.test && { id: 'check', label: 'Test it and fix mistakes' },
   ].filter(Boolean));
   // Planning searches is easy work, so it leaves the allowance of the best AI alone.
   ctx.sources = web ? await research(ctx, unique([...available(models).reverse(), picked, ...panel])) : [];
@@ -497,9 +510,9 @@ async function run(ctx) {
   const seat = writer && good.length ? `writer ${writer.id}` : null;
   const write = () => runFirst(ctx.userId, candidates, msgs, {
     // On Auto the one who writes thinks it through, except about a greeting.
-    effort: ctx.effort || (ctx.mode === 'chat' ? (isGreeting(asked) ? 'low' : job === 'big' ? 'high' : 'medium') : undefined),
-    signal: ctx.signal, startMs: ctx.mode === 'chat' ? 12e3 : undefined,
-    onModel: (x) => { tellPaid(ctx, x); ctx.emit('model', { id: x.id, name: x.name }); if (seat) ctx.emit('panelist', { id: seat, name: x.name, state: 'writing' }); },
+    effort: ctx.effort || (build ? careFor(fresh, asked) : ctx.mode === 'chat' ? (isGreeting(asked) ? 'low' : job === 'big' ? 'high' : 'medium') : undefined),
+    patient: build, signal: ctx.signal, startMs: ctx.mode === 'chat' ? 12e3 : undefined,
+    onModel: (x) => { ctx.writing = x; tellPaid(ctx, x); ctx.emit('model', { id: x.id, name: x.name }); if (seat) ctx.emit('panelist', { id: seat, name: x.name, state: 'writing' }); },
     onCost: (c) => ctx.emit('cost', c),
     onUse: (u) => ctx.emit('use', u),
     onThink: (t) => ctx.emit('think', t),
@@ -508,12 +521,21 @@ async function run(ctx) {
   try {
     let out;
     try { out = await write(); } catch (e) {
-      const back = !ctx.signal.aborted && !e.partial && soonest(candidates.map((x) => cooldownOf(ctx.userId, x)));
-      if (!back) throw e;
-      await waitFor(ctx, back);
-      out = await write();
+      // The connection broke halfway a file. What is there is worth keeping, so the rest is asked for below.
+      if (build && !ctx.signal.aborted && cutOffAt(e.partial || '') >= 0) out = { text: e.partial, model: ctx.writing, notes: [] };
+      const back = !out && !ctx.signal.aborted && !e.partial && soonest(candidates.map((x) => cooldownOf(ctx.userId, x)));
+      if (!out && !back) throw e;
+      if (!out) { await waitFor(ctx, back); out = await write(); }
     }
+    if (build) await complete(ctx, out, msgs, candidates);
     if (seat) ctx.emit('panelist', { id: seat, state: 'done' });
+    if (build) {
+      for (const id of ['rest', 'write']) ctx.emit('stage', { id, label: 'Built', done: true });
+      // Another AI than the builder has a look, when there is one that is good enough and can see.
+      const eyes = (picked ? [picked] : unique([...panel, ...free])).filter((x) => x.vision);
+      const others = eyes.filter((x) => x.family !== out.model.family && x.rank >= out.model.rank - WEAK);
+      await finish(ctx, { text: out.text, by: out.model, helpers: candidates, reviewers: others.length ? others : eyes.filter((x) => x.id === out.model.id), system: (files) => systemPrompt({ ...ctx, files }), fresh, tellPaid });
+    }
     if (single && ctx.mode === 'chat') out.notes.push(single);
     // Combining went fine, so an AI that had to be swapped on the way is not worth a warning.
     if (fusion && good.length) out.notes = [];
@@ -531,28 +553,3 @@ async function run(ctx) {
     return { text: best.text, model: best.x, notes: ["Couldn't combine the answers, so this is the strongest single one"] };
   }
 }
-
-/* ---------- build mode files ---------- */
-
-export function safePath(p) {
-  const s = String(p || '').replace(/\\/g, '/').replace(/^\.?\/+/, '').trim();
-  if (!s || s.length > 180 || /[\0-\x1f<>:"|?*]/.test(s) || s.split('/').some((x) => !x || x === '.' || x === '..')) return null;
-  return s;
-}
-
-export function parseFiles(text) {
-  const files = [];
-  const deletes = [];
-  for (const [, p, body] of text.matchAll(/<file\s+path="([^"]+)"\s*>\r?\n?([\s\S]*?)\r?\n?<\/file>/g)) {
-    const path = safePath(p);
-    if (!path) continue;
-    // Tolerate a model that adds a code fence inside the block anyway.
-    const content = body.replace(/^```[\w+-]*\r?\n([\s\S]*?)\r?\n```\s*$/, '$1');
-    files.push({ path, content });
-  }
-  for (const [, p] of text.matchAll(/<delete\s+path="([^"]+)"\s*\/?>/g)) if (safePath(p)) deletes.push(safePath(p));
-  return { files, deletes };
-}
-
-/** What stays in the chat history for the model: file bodies are sent separately. */
-export const stripFiles = (text) => text.replace(/<file\s+path="([^"]+)"\s*>[\s\S]*?(<\/file>|$)/g, '[wrote $1]');

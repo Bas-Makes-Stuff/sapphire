@@ -1,14 +1,14 @@
 /* How much text goes along with a question, and making that less without losing what was said. */
 import { all, get, run } from './db.js';
 import { modelsFor, available, runFirst } from './providers.js';
-import { stripFiles } from './engine.js';
+import { stripFiles } from './build.js';
 import { tokens } from './tokens.js';
 import { HttpError, ProviderError } from './errors.js';
 
 /** The part of a chat's messages that an AI gets, in characters. The less text, the longer every limit and plan lasts. */
 const roomFor = (mode, full) => (full ? 60000 : mode === 'build' ? 24000 : 14000);
 
-const said = (x) => `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
+const said = (x) => `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.point ? `\n[In the preview the user pointed at this element: ${x.point.at}\n${x.point.html}]` : ''}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
 
 /** The most recent messages that fit. Older ones are in the summary once the chat was compacted, otherwise they are left out and counted. */
 export function historyOf(chat, messages, full) {

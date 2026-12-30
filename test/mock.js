@@ -33,7 +33,7 @@ function reply(body) {
   const sys = body.messages[0]?.content || '';
   const last = body.messages.at(-1).content;
   const q = typeof last === 'string' ? last : last[0].text;
-  if (behave.say && !sys.startsWith('Extract')) return behave.say;
+  if (behave.say && !sys.startsWith('Extract')) return typeof behave.say === 'function' ? behave.say(q, sys) : behave.say;
   if (sys.startsWith('Extract lasting facts')) return typeof behave.facts === 'function' ? behave.facts(q) : behave.facts;
   if (sys.includes('You plan web searches')) return '{"queries": ["laptop repair cost"]}';
   if (q.includes('and now build it') || (sys.includes('You are the builder') && !sys.includes('do NOT write files'))) return APP;
@@ -100,7 +100,7 @@ export function startMock(port = 0) {
     const put = (delta) => res.write(`data: ${JSON.stringify({ model: body.model, choices: [{ delta }] })}\n\n`);
     if (slow) await new Promise((r) => { setTimeout(r, slow * (20 + Math.random() * 30)); });
     put({ reasoning_content: 'Weighing cost against age. ' });
-    for (const piece of reply(body).match(/[\s\S]{1,14}/g)) { put({ content: piece }); if (slow) await new Promise((r) => { setTimeout(r, slow); }); }
+    for (const piece of reply(body).match(/[\s\S]{1,14}/g) || []) { put({ content: piece }); if (slow) await new Promise((r) => { setTimeout(r, slow); }); }
     if (req.url.startsWith('/openrouter')) res.write(`data: ${JSON.stringify({ model: body.model, choices: [], usage: { cost: body.model.endsWith(':free') ? 0 : 0.0021 } })}\n\n`);
     if (body.stream_options?.include_usage) res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1700 } })}\n\n`);
     res.end('data: [DONE]\n\n');

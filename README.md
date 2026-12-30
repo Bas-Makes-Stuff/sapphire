@@ -53,7 +53,9 @@ asks for a key at the moment you pick something that needs one. AIs that cost mo
 - **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or Nemotron. Sapphire keeps no recording.
 - **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
 - **Deep research** reads more sources and writes a report.
-- **Build** makes apps and scripts with the biggest AIs you have, shows them running and lets you download the files.
+- **Build** makes apps with the best builders you have. Sapphire then opens each app, tries its buttons, looks at it on a wide screen and a phone, and has mistakes fixed before you get it. When an idea can go two ways, it asks first. Point at any part to change it, go back to an earlier build, and download the files.
+- **My apps** shows everything you built. Each app opens in its own window and keeps what you enter in it, on your computer.
+- Which AI builds best comes from [Arena's web development board](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) (CC BY 4.0).
 - **Memory** is shared by every AI. Tell one that you use TypeScript and they all know. See, change or delete it in **Settings > Memory**.
 - **Temporary chats** use no memory, learn nothing and are gone when you close them.
 - **Projects** keep chats together, with their own instructions and memory.

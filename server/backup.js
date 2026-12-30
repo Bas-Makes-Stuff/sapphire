@@ -1,5 +1,5 @@
-/* Everything the user made in one file, for example to move to a new computer: chats with their files, projects with
-   what they know, memory, pictures from older versions and settings. Never keys or sign-ins, and no temporary chats.
+/* Everything the user made in one file, for example to move to a new computer: chats with their files and apps with
+   their data, projects with what they know, memory, pictures from older versions and settings. Never keys or sign-ins, and no temporary chats.
    The file is a packed list with one thing on every line, so a big library never has to fit in memory at once. */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,8 @@ import { pipeline } from 'node:stream/promises';
 import { IMAGE_DIR } from './config.js';
 import { db, get, run, transaction } from './db.js';
 import { HttpError } from './errors.js';
-import { safePath } from './engine.js';
+import { safePath } from './build.js';
+import { keepData } from './apps.js';
 import { dropPicture, pictureUrl, savePicture } from './pictures.js';
 import { putPassage } from './knowledge.js';
 import { CATEGORIES, clean } from './memory/store.js';
@@ -37,6 +38,7 @@ function* everything(user, version) {
     message: `SELECT id, chat_id, role, content, meta, created FROM messages WHERE chat_id IN (${kept}) ORDER BY id`,
     file: `SELECT chat_id, path, content, updated FROM files WHERE chat_id IN (${kept})`,
     version: `SELECT chat_id, path, n, content, made_by, created FROM versions WHERE chat_id IN (${kept})`,
+    app: `SELECT chat_id, data, name, used FROM apps WHERE chat_id IN (${kept})`,
   };
   for (const [is, sql] of Object.entries(parts)) {
     for (const row of rows(sql, user.id)) {
@@ -134,6 +136,7 @@ function putBack(head, found, theUser) {
   for (const x of of('chat')) if (chats.has(x.id) && x.summary_to) run('UPDATE chats SET summary_to=? WHERE id=?', ids.message.get(x.summary_to) ?? 0, ids.chat.get(x.id));
   for (const x of of('file')) if (chats.has(x.chat_id) && safePath(x.path)) run('INSERT OR REPLACE INTO files VALUES(?,?,?,?)', ids.chat.get(x.chat_id), safePath(x.path), str(x.content), num(x.updated));
   for (const x of of('version')) if (chats.has(x.chat_id) && safePath(x.path)) run('INSERT OR REPLACE INTO versions VALUES(?,?,?,?,?,?)', ids.chat.get(x.chat_id), safePath(x.path), num(x.n), x.content === null ? null : str(x.content), str(x.made_by, 200), num(x.created));
+  for (const x of of('app')) if (chats.has(x.chat_id)) { keepData(ids.chat.get(x.chat_id), JSON.parse(str(x.data) || '{}')); run('UPDATE apps SET name=?, used=? WHERE chat_id=?', str(x.name, 60), num(x.used), ids.chat.get(x.chat_id)); }
   return added;
 }
 

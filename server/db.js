@@ -87,6 +87,11 @@ UPDATE users SET prefs=json_set(prefs, '$.startMode', 'chat') WHERE json_extract
 UPDATE users SET prefs=json_remove(prefs, '$.imageModel', '$.shape') WHERE json_extract(prefs, '$.imageModel') IS NOT NULL OR json_extract(prefs, '$.shape') IS NOT NULL;
 `);
 
+/* Since 2.1: what the apps from Build keep, what they are called, and a picture of each. */
+db.exec(`CREATE TABLE IF NOT EXISTS apps(
+  chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, data TEXT NOT NULL DEFAULT '{}', name TEXT NOT NULL DEFAULT '',
+  picture BLOB, pictured INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0)`);
+
 export function transaction(fn) {
   db.exec('BEGIN');
   try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }

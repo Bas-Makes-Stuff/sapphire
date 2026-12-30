@@ -19,7 +19,8 @@ const { db } = await import('../server/db.js');
 const { BUILD, IMAGE_DIR } = await import('../server/config.js');
 assert.equal(BUILD.public, true, 'every copy is the public one unless made for personal use');
 BUILD.public = false;
-const { parseFiles, safePath, preferences, readExa } = await import('../server/engine.js');
+const { preferences, readExa } = await import('../server/engine.js');
+const { parseFiles, safePath } = await import('../server/build.js');
 const { zip } = await import('../server/zip.js');
 const { markdown } = await import('../public/md.js');
 
@@ -198,7 +199,7 @@ test('every AI gets the master rules, in every mode, until the user changes them
   for (const mode of ['chat', 'research', 'build']) {
     seen.length = 0;
     await ask(c, { text: 'Worth fixing an old laptop?', mode });
-    const asked = seen.filter((b) => !b.messages[0].content.includes('You plan web searches'));
+    const asked = seen.filter((b) => !/You plan web searches|^Someone wants an app/.test(b.messages[0].content));
     assert.ok(asked.length >= 2, `${mode} asks several AIs`);
     for (const b of asked) assert.ok(b.messages[0].content.includes(rules), `${b.model} in ${mode}`);
   }
@@ -613,7 +614,8 @@ test('the expensive AIs only work in Build, after a yes, and the user is told ea
   ({ ev, end, used } = await go(page, 'build'));
   assert.ok(used.includes('anthropic/claude-opus-5.6') && used.includes('openai/gpt-6.3-astra'), String(used));
   assert.ok(!used.some((x) => x.includes('nemotron')), 'no weak AI fills a seat');
-  assert.equal(end.model, 'Claude Opus 5.6', 'the strongest one writes');
+  assert.equal(end.model, 'GPT-6.3 Astra', 'the best builder makes a new app');
+  assert.ok(seen.filter((b) => !b.messages[0].content.startsWith('Someone wants an app')).every((b) => !b.reasoning || b.reasoning.effort === 'high'), 'and nobody hurries');
   assert.equal(end.offer, undefined);
   assert.deepEqual(end.paid.find((x) => x.name === 'Claude Opus 5.6'), { name: 'Claude Opus 5.6', from: 'OpenRouter' });
   assert.ok(ev.findIndex((e) => e.type === 'paid') < ev.findIndex((e) => e.type === 'text'), 'the note comes before the answer');
@@ -866,6 +868,8 @@ test('a backup holds everything but keys, and comes back next to what is there',
   oldPicture((await ask(c, { text: 'a red kite' }))[0].data.id);
   await ask(c, { text: 'secret plan', temporary: true });
   const built = (await ask(c, { text: 'A tip calculator', mode: 'build' }))[0].data.id;
+  await c('PUT', `/api/apps/${built}/data`, { data: { bill: '40' } });
+  await c('PATCH', `/api/apps/${built}`, { name: 'Tips' });
 
   const cookie = (await fetch(app.open, { redirect: 'manual' })).headers.get('set-cookie').split(';')[0];
   const headers = { Origin: app.url, cookie };
@@ -897,6 +901,8 @@ test('a backup holds everything but keys, and comes back next to what is there',
   assert.equal((await c('GET', kite.pictures[0].url)).headers.get('content-type'), 'image/png');
   const app2 = (await c('GET', `/api/chats/${chats.find((x) => x.mode === 'build').id}`)).json;
   assert.deepEqual(app2.files.map((f) => f.path), ['app.js', 'index.html', 'style.css']);
+  const [mine] = (await c('GET', '/api/apps')).json;
+  assert.deepEqual([mine.id, mine.name, mine.kept], [app2.id, 'Tips', true], 'apps come back with their data');
   assert.ok(built);
   await c('PATCH', '/api/prefs', { open: 'all' });
   await ask(c, { chatId: inGarden.id, text: 'And the soil near the pergola in winter?' });

@@ -1,11 +1,13 @@
 /* The pane next to a chat: the app from Build, or a document, diagram, drawing, table, page or component.
    It shows the file itself, its code, and what changed between versions. */
-import { h, icon, call, toast, menu, copy, glide, spin } from './ui.js';
-import { S, prefs, submit, paneMoved } from './app.js';
+import { h, icon, call, toast, ask, menu, copy, glide, spin } from './ui.js';
+import { S, prefs, submit, paneMoved, drawComposer } from './app.js';
+import { beingWritten } from './answer.js';
 import { markdown, highlight } from './md.js';
 import { sideBySide, words, count } from './diff.js';
 import { saveToGithub } from './github.js';
 import { sapph, sapphOrGem } from './sapph.js';
+import { keepData, saved } from './keep.js';
 
 const KIND = { md: 'Document', markdown: 'Document', mmd: 'Diagram', mermaid: 'Diagram', svg: 'Drawing', csv: 'Table', tsv: 'Table', html: 'Page', htm: 'Page', jsx: 'Component', tsx: 'Component' };
 const extOf = (p) => p.split('.').pop().toLowerCase();
@@ -16,7 +18,7 @@ let past = { key: '', list: [] }; // the versions of the file that is open
 let editing = null; // unsaved text
 let table = { key: '', by: -1, down: false, find: '' };
 
-export const resetPane = () => { Object.assign(S, { tab: 'preview', file: null, ver: null, from: null, pane: false, previewUrl: null, previewError: null, showTalk: true }); past = { key: '', list: [] }; editing = null; };
+export const resetPane = () => { Object.assign(S, { tab: 'preview', file: null, ver: null, from: null, pane: false, previewUrl: null, previewError: null, showTalk: true, point: null, pointing: false }); past = { key: '', list: [] }; editing = null; };
 export function placePane() { el = h('section.space', { 'aria-label': 'Files' }); return el; }
 export const dropPane = () => { el = null; };
 
@@ -57,17 +59,22 @@ export function openFile(path, n, { quiet } = {}) {
 }
 function closePane() { editing = null; S.pane = false; S.showTalk = true; paneMoved(); }
 
+let held = null; // what an app kept while Sapphire was still testing it
 /** Loads the files into the preview again. */
 export async function refreshPreview(keepTab) {
   const c = S.chat;
   S.previewError = null;
   S.previewUrl = null;
+  S.pointing = false;
+  held = null;
   if (!c.files.length) { drawSpace(); return; }
   loadVersions(true);
+  if (c.windowed && building()) { drawSpace(); return; } // it runs in one place at a time
   const f = fileNow();
   const app = isApp(f);
   if (app || kindOf(f.path) === 'Page') {
     try {
+      await saved(c.id);
       const r = await call('POST', `chats/${c.id}/preview`, app && !(isOld() && f.path === 'index.html') ? {} : { path: f.path, version: S.ver || undefined });
       if (S.chat === c) S.previewUrl = r.url;
     } catch (e) { toast(e.message); }
@@ -99,23 +106,119 @@ addEventListener('message', (e) => {
     if (typeof e.data.error === 'string') job.onError?.(e.data.error, frame);
   }
 });
-// An app or page reports its own mistakes.
+// An app or page reports its own mistakes, what it keeps in its storage, and what the user pointed at.
 addEventListener('message', (e) => {
   const frame = el?.querySelector('.space-body > iframe');
-  if (frame && e.source === frame.contentWindow && e.data?.sapphirePreview && typeof e.data.error === 'string') problem(e.data.error);
+  if (!frame || e.source !== frame.contentWindow || !e.data?.sapphirePreview) return;
+  const { error, store, point } = e.data;
+  if (typeof error === 'string') problem(error);
+  if (store && typeof store === 'object' && building() && !isOld()) {
+    // An app that is still being repaired could spoil the user's data, so that waits until it is done.
+    if (S.live.get(S.chat.id)?.msg.draft) held = store; else keepStore(store);
+  }
+  if (point !== undefined && S.pointing) {
+    S.pointing = false;
+    if (typeof point?.at === 'string' && typeof point.html === 'string') { S.point = { at: point.at, text: String(point.text || ''), html: point.html }; S.showTalk = true; paneMoved(); drawComposer(); }
+    drawSpace(true);
+  }
 });
+function keepStore(store) { S.chat.kept = Object.keys(store).length > 0; keepData(S.chat.id, store); }
 /** Adds the bar with "Fix it" without loading the preview again. */
 function problem(text) {
   if (S.previewError || !el || isOld()) return;
   S.previewError = text.slice(0, 600);
+  if (S.live.has(S.chat.id)) return; // Sapphire is still testing it
   el.querySelector('.space-top').after(fixBar());
 }
 function fixBar() {
   const f = fileNow();
   const app = isApp(f);
   return h('div.fixbar', { role: 'alert' }, sapph('puzzled'), h('span', { title: S.previewError }, `Problem in ${app ? 'the app' : f.path}: ${S.previewError}`),
-    h('button.btn.small.main', { type: 'button', disabled: S.live.has(S.chat.id), onclick: () => { const t = S.previewError; S.previewError = null; submit(false, app ? `The app shows this error when it runs, fix it:\n${t}` : `Fix this error in ${f.path}:\n${t}`, { web: false }); } }, 'Fix it'));
+    h('button.btn.small.main', { type: 'button', onclick: () => { const t = S.previewError; S.previewError = null; submit(false, app ? `The app shows this error when it runs, fix it:\n${t}` : `Fix this error in ${f.path}:\n${t}`, { web: false }); } }, 'Fix it'));
 }
+
+/** Takes over files that are saved now, while the app that runs them keeps running. */
+export function filesSaved() { if (held) keepStore(held); held = null; loadVersions(true); drawSpace(true); }
+
+/** The code as it is being written, for as long as there is no app to look at. */
+function writingView() {
+  const now = beingWritten(S.live.get(S.chat.id).msg.content);
+  if (!now) return h('div.blank.wait', sapphOrGem('happy'), h('p', 'Your app shows up here when the files are ready.'));
+  const lines = now.text.split('\n');
+  return h('div.writing', h('div.writing-top', spin(), h('b', now.path), h('span', `${lines.length} ${lines.length === 1 ? 'line' : 'lines'}`)), h('pre', h('code', { html: highlight(lines.slice(-90).join('\n'), extOf(now.path)) })));
+}
+export function drawWriting() {
+  const body = el?.querySelector('.space-body');
+  if (!body || !building() || S.chat.files.length || !S.live.has(S.chat.id)) return;
+  body.replaceChildren(writingView());
+  const code = body.querySelector('pre');
+  if (code) code.scrollTop = code.scrollHeight;
+}
+
+/** Lets the user click a part of the app, to say something about it. */
+function pointAt() {
+  S.pointing = !S.pointing;
+  el.querySelector('.space-body > iframe')?.contentWindow.postMessage({ sapphirePoint: S.pointing }, '*');
+  if (S.pointing) toast('Click the part of the app you want to change.');
+  drawSpace(true);
+}
+/** Every answer that changed the app, to go back to. */
+function pastBuilds(anchor) {
+  const c = S.chat;
+  // After questions the idea itself says more than the answers to them.
+  const askedFor = (i) => c.messages.slice(0, i).findLast((x, k) => x.role === 'user' && !c.messages[k - 1]?.questions)?.content || 'Build';
+  const list = c.messages.flatMap((m, i) => (m.role === 'assistant' && m.files && m.id ? [{ m, asked: askedFor(i) }] : []));
+  menu(anchor, list.toReversed().map(({ m, asked }) => ({ icon: 'clock', label: `${asked.length > 38 ? `${asked.slice(0, 37).trimEnd()}…` : asked}${m.created ? `, ${when(m.created)}` : ''}`, run: async () => {
+    try {
+      const files = await call('POST', `chats/${c.id}/back`, { message: m.id });
+      if (S.chat !== c) return;
+      c.files = files;
+      Object.assign(S, { file: null, ver: null, from: null });
+      toast('The app is back to how it was after that message. The newer versions are kept.', 4200);
+      await refreshPreview(true);
+    } catch (e) { toast(e.message); }
+  } })), { align: 'right' });
+}
+/** Starts the app again. What it kept stays, unless the user wants it empty. */
+function restart(anchor) {
+  if (!building() || !S.chat.kept) { refreshPreview(true); return; }
+  menu(anchor, [{ icon: 'redo', label: 'Restart', run: () => refreshPreview(true) }, { icon: 'trash', label: 'Clear its data and restart', run: clearData }], { align: 'right' });
+}
+async function clearData() {
+  const c = S.chat;
+  if (!(await ask({ title: 'Clear what is in this app?', text: 'Everything you entered in it will be gone for good. The app itself stays.', ok: 'Clear', danger: true }))) return;
+  try {
+    await stopApp(c);
+    await call('DELETE', `apps/${c.id}/data`);
+    c.kept = false;
+  } catch (e) { toast(e.message); }
+  if (S.chat === c) refreshPreview(true);
+}
+/** Takes the app off the screen and waits until what it kept is saved. */
+async function stopApp(c) {
+  await new Promise((r) => { setTimeout(r, 90); }); // the app tells what changed a moment later
+  S.previewUrl = null;
+  drawSpace();
+  await saved(c.id);
+}
+/** Moves the app from here to a window of its own, or back. */
+async function ownWindow() {
+  const c = S.chat;
+  try {
+    await stopApp(c);
+    c.windowed = true;
+    if (S.chat === c) drawSpace();
+    await call('POST', `apps/${c.id}/open`, {});
+  } catch (e) { c.windowed = false; toast(e.message); if (S.chat === c) refreshPreview(true); }
+}
+const backHere = () => call('POST', `apps/${S.chat.id}/close`, {}).catch((e) => toast(e.message));
+addEventListener('app-closed', (e) => {
+  if (S.view !== 'chat' || S.chat.id !== e.detail) return;
+  S.chat.windowed = false;
+  // It may have been used there, so ask what it keeps now.
+  call('GET', `chats/${e.detail}`).then((c) => { if (S.chat?.id === e.detail) S.chat.kept = c.kept; }).catch(() => {});
+  refreshPreview(true);
+});
 
 /** A document, with the diagrams inside it drawn. */
 function documentView(text) {
@@ -177,6 +280,7 @@ function drawingView(text) {
 function previewOf(f) {
   const text = textNow(f);
   const kind = kindOf(f.path);
+  if (isApp(f) && S.chat.windowed) return h('div.blank.wait', sapphOrGem('happy'), h('p', 'This app is open in its own window.'), h('button.btn.small', { type: 'button', onclick: backHere }, 'Show it here'));
   if (isApp(f) || kind === 'Page') return S.previewUrl ? h('iframe', { src: S.previewUrl, title: 'Preview', sandbox: 'allow-scripts allow-forms allow-modals allow-pointer-lock', allow: '' }) : h('div.blank', spin());
   if (kind === 'Document') return documentView(text);
   if (kind === 'Table') return tableView(text, f);
@@ -275,8 +379,10 @@ export function drawSpace(keep) {
   const live = S.live.has(c.id);
   const f = c.files.length ? fileNow() : null;
   const tab = (id, label) => h('button', { type: 'button', 'aria-pressed': String(S.tab === id), onclick: () => { if (S.tab === id) return; editing = null; S.tab = id; drawSpace(); } }, label);
-  const btn = (ic, label, run, off) => h('button.icon-btn', { type: 'button', title: label, 'aria-label': label, disabled: off, onclick: run }, icon(ic));
-  const framed = f && S.tab === 'preview' && (isApp(f) || ['Page', 'Component'].includes(kindOf(f.path)));
+  const btn = (ic, label, run, off, on) => h('button.icon-btn', { type: 'button', title: label, 'aria-label': label, disabled: off, 'aria-pressed': on === undefined ? null : String(on), onclick: run }, icon(ic));
+  const away = building() && c.windowed;
+  const runs = f && building() && !away && isApp(f) && S.tab === 'preview';
+  const framed = f && !away && S.tab === 'preview' && (isApp(f) || ['Page', 'Component'].includes(kindOf(f.path)));
   const top = h('div.space-top',
     !building() && f && (c.files.length > 1
       ? h('button.pill.name', { type: 'button', 'aria-haspopup': 'menu', title: f.path, onclick: (e) => menu(e.currentTarget, c.files.map((x) => ({ label: x.path, icon: x === f ? 'check' : 'file', run: () => openFile(x.path, null, { quiet: S.showTalk }) }))) }, h('span', f.path), icon('down'))
@@ -286,28 +392,34 @@ export function drawSpace(keep) {
     f && S.tab === 'code' && editing === null && !isOld() ? btn('pen', 'Edit', () => { editing = f.content; drawSpace(); el.querySelector('.edit').focus(); }, live) : null,
     f && S.tab === 'code' && editing === null ? btn('copy', 'Copy', () => copy(textNow(f))) : null,
     editing !== null ? [h('button.btn.small', { type: 'button', onclick: () => { editing = null; drawSpace(); } }, 'Cancel'), h('button.btn.small.main', { type: 'button', onclick: () => save(f) }, 'Save')] : null,
-    framed ? btn('redo', building() ? 'Restart the app' : 'Restart', () => refreshPreview(true)) : null,
+    runs ? [btn('point', S.pointing ? 'Click the part you want to change, or press here to stop' : 'Point at something to change', pointAt, live, S.pointing), btn('phone', S.phone ? 'Show it at full width' : 'Show it as on a phone', () => { S.phone = !S.phone; drawSpace(true); }, false, S.phone)] : null,
+    runs && S.info.apps && !isOld() ? btn('open', 'Open it in its own window', ownWindow, live) : null,
+    framed ? btn('redo', building() ? 'Restart the app' : 'Restart', (e) => restart(e.currentTarget)) : null,
+    building() && f && editing === null && c.messages.filter((m) => m.files && m.id).length > 1 ? btn('clock', 'Go back to an earlier build', (e) => pastBuilds(e.currentTarget), live) : null,
     f && editing === null ? btn('github', 'Save to GitHub', saveToGithub, live) : null,
-    building() ? (c.files.length ? h('a.btn.small', { href: `/api/chats/${c.id}/zip`, download: '' }, icon('save'), 'Download') : null) : f && btn('save', 'Download', () => download(f)),
+    building() ? (c.files.length && !live ? h('a.btn.small', { href: `/api/chats/${c.id}/zip`, download: '', title: 'Download' }, icon('save'), h('span', 'Download')) : null) : f && btn('save', 'Download', () => download(f)),
     building() ? null : btn('x', 'Close', closePane));
 
   const bars = [];
   if (f && isOld() && !(isApp(f) && S.tab === 'preview' && f.path !== 'index.html')) bars.push(h('div.oldbar', h('span', `Version ${S.ver} of ${newest().n}, by ${byOf(shownVersion())}`), h('button.btn.small', { type: 'button', disabled: live, onclick: () => restore(f) }, 'Restore'), h('button.btn.small', { type: 'button', onclick: () => pickVersion(newest().n) }, 'Newest')));
-  if (f && S.previewError && !isOld()) bars.push(fixBar());
+  if (f && S.previewError && !isOld() && !live) bars.push(fixBar());
+  const size = runs && S.phone ? 'phone' : null;
   if (keep === true && el.querySelector('.space-body')) {
+    if (size) el.querySelector('.space-body').dataset.size = size; else delete el.querySelector('.space-body').dataset.size;
     el.querySelectorAll('.oldbar, .fixbar').forEach((x) => x.remove());
     el.querySelector('.space-top').replaceWith(top, ...bars);
     return;
   }
 
   let body;
-  if (!f) body = h('div.blank.wait', sapphOrGem(live ? 'happy' : 'calm'), h('p', live ? 'Your app shows up here when the files are ready.' : building() ? 'Nothing built yet. Tell me in the chat what you want to make.' : 'This file was removed.'));
+  if (!f && live && building()) body = writingView();
+  else if (!f) body = h('div.blank.wait', sapphOrGem('calm'), h('p', building() ? (c.messages.at(-1)?.questions ? 'Answer in the chat, and I start building.' : 'Nothing built yet. Tell me in the chat what you want to make.') : 'This file was removed.'));
   else if (S.tab === 'preview') body = previewOf(f);
   else {
     const main = S.tab === 'code' ? codeOf(f) : changesOf(f);
     body = building() ? h('div.codeview', h('div.tree', c.files.map((x) => h('button', { type: 'button', title: x.path, 'aria-current': String(x === f), onclick: () => { if (x === f) return; editing = null; Object.assign(S, { file: x.path, ver: null, from: null }); drawSpace(); refreshPreview(true); } }, x.path))), main) : main;
   }
-  el.replaceChildren(top, ...bars, h('div.space-body', body));
+  el.replaceChildren(top, ...bars, h('div.space-body', { 'data-size': size }, body));
   if (f) loadVersions();
 }
 /** Redraws what depends on dark or light. */

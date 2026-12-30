@@ -12,8 +12,9 @@ const { start } = await import('../server/index.js');
 export const { db } = await import('../server/db.js');
 
 export let app;
+export const setup = {}; // what the desktop app would bring along, filled in before the first test
 let mock;
-before(async () => { mock = await startMock(); app = await start(); });
+before(async () => { mock = await startMock(); app = await start(0, setup); });
 after(() => { for (const s of [mock, app.server]) { s.closeAllConnections(); s.close(); } });
 
 export async function client() {

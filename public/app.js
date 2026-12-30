@@ -11,13 +11,15 @@ import { endTip, tip } from './tips.js';
 import { startTour } from './tour.js';
 import { updateSpot } from './update.js';
 import { dictate, voiceBar, dictating, cancelVoice } from './voice.js';
-import { drawSpace, dropPane, kindOf, openFile, paneTheme, placePane, refreshPreview, resetPane } from './pane.js';
+import { drawSpace, drawWriting, dropPane, filesSaved, kindOf, openFile, paneTheme, placePane, refreshPreview, resetPane } from './pane.js';
 import { cutLine, loadContext, meterButton, roomNote, short } from './meter.js';
 import { knowledgeBox, showPassage } from './knowledge.js';
 import { pickModel, serviceOf } from './picker.js';
 import { enliven, outdated, trackNote } from './cards.js';
 import { progress } from './live.js';
 import { openRepo, proposalCard } from './github.js';
+import { appsView } from './apps.js';
+import { questionCard } from './questions.js';
 
 const app = document.getElementById('app');
 export const S = {
@@ -27,6 +29,8 @@ export const S = {
   tab: 'preview', file: null, previewUrl: null, previewError: null, showTalk: true,
   projects: [], project: null, tabs: [], known: new Map(), drafts: new Map(), temp: false, temps: new Map(),
   ctx: null, pane: false, ver: null, from: null,
+  point: null, pointing: false, phone: false, // for the app in Build: the part the user pointed at, and its size
+  apps: [], // what was built, for My apps
 };
 export const prefs = () => S.user?.prefs || {};
 
@@ -70,6 +74,8 @@ function gotChats(list) {
   for (const c of S.temps.values()) S.known.set(c.id, c);
 }
 const loadProjects = async () => { S.projects = await call('GET', 'projects'); };
+/** The link to My apps is there as soon as there is an app. */
+async function loadApps() { S.apps = await call('GET', 'apps'); drawAppsLink(); }
 export const reloadProjects = async () => { await loadProjects(); drawChats(); };
 export const projectNow = () => S.projects.find((p) => p.id === (S.view === 'chat' ? S.chat.project_id : S.view === 'project' ? S.project : null));
 
@@ -87,7 +93,7 @@ export async function enter(user) {
   const p = prefs();
   Object.assign(S, { model: p.model || 'fusion', effort: p.effort || 'auto', web: p.research === true, mode: p.startMode || 'chat', view: 'home', chat: null, project: null, draft: '', pics: [], query: '' });
   applyLook();
-  await Promise.all([loadModels(), call('GET', 'chats').then(gotChats), loadProjects(), call('GET', 'state').then((x) => { S.info = x; })]);
+  await Promise.all([loadModels(), call('GET', 'chats').then(gotChats), loadProjects(), loadApps(), call('GET', 'state').then((x) => { S.info = x; })]);
   // The tabs that were open last time come back.
   S.tabs = (p.tabs || []).filter((id) => S.known.has(id));
   drawShell();
@@ -104,12 +110,13 @@ export function runSetup() {
 
 /* ---------- shell ---------- */
 
-let chatsEl; let mainEl; let shellEl;
+let chatsEl; let mainEl; let shellEl; let appsLink;
 const MODES = { chat: ['chat', 'Chat'], research: ['research', 'Deep research'], build: ['build', 'Build'] };
 
 export function drawShell() {
   chatsEl = h('div.chats');
   mainEl = h('main.stage');
+  appsLink = h('button.nav', { type: 'button', hidden: true, onclick: openApps }, icon('grid'), 'My apps');
   const search = h('input', { type: 'search', placeholder: 'Search chats', 'aria-label': 'Search chats', id: 'find', value: S.query });
   let t;
   search.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { S.query = search.value.trim(); loadChats().catch((e) => toast(e.message)); }, 180); });
@@ -118,7 +125,7 @@ export function drawShell() {
     h('aside.side', { 'aria-label': 'Sidebar' },
       h('div.side-top', h('div.brand', h('img', { src: '/icon-192.png', alt: '' }), 'Sapphire'), h('button.icon-btn', { type: 'button', 'aria-label': 'Hide sidebar', title: 'Hide sidebar', onclick: toggleSide }, icon('side'))),
       h('nav', { 'aria-label': 'Main' },
-        h('button.nav.new', { type: 'button', title: S.info.platform === 'darwin' ? '⌘N' : 'Ctrl+N', onclick: () => goHome() }, h('span.plus', icon('plus')), 'New chat')),
+        h('button.nav.new', { type: 'button', title: S.info.platform === 'darwin' ? '⌘N' : 'Ctrl+N', onclick: () => goHome() }, h('span.plus', icon('plus')), 'New chat'), appsLink),
       h('div.side-search', icon('search'), search), chatsEl, h('div.me', updateSpot(), me)),
     mainEl);
   if (prefs().collapsed || innerWidth < 861) shellEl.classList.add('closed');
@@ -126,6 +133,22 @@ export function drawShell() {
   drawChats();
   drawMain();
 }
+function drawAppsLink() {
+  if (!appsLink) return;
+  appsLink.hidden = !S.apps.length;
+  appsLink.classList.toggle('on', S.view === 'apps');
+  if (S.view === 'apps') appsLink.setAttribute('aria-current', 'page'); else appsLink.removeAttribute('aria-current');
+}
+function openApps() {
+  leave();
+  S.temp = false;
+  Object.assign(S, { view: 'apps', chat: null, project: null });
+  closeOnSmall();
+  drawChats();
+  drawMain();
+  redrawApps();
+}
+const redrawApps = async () => { const had = JSON.stringify(S.apps); try { await loadApps(); } catch (e) { toast(e.message); } if (S.view === 'apps' && JSON.stringify(S.apps) !== had) drawMain(); };
 function toggleSide() {
   shellEl.classList.toggle('closed');
   drawTop();
@@ -155,14 +178,20 @@ function chatMenu(c, anchor, row) {
     ]) },
     { icon: 'trash', label: 'Delete', danger: true, run: async () => {
       if (!(await ask({ title: 'Delete this chat?', text: `"${c.title}" and anything built in it will be gone for good.`, ok: 'Delete', danger: true }))) return;
-      S.live.get(c.id)?.stop.abort();
-      S.live.delete(c.id);
-      const here = S.chat?.id === c.id;
       await slideOut(row);
-      await change(async () => { await call('DELETE', `chats/${c.id}`); dropTab(c.id); });
-      if (here) goHome();
+      await change(() => removeChat(c.id));
     } },
   ]);
+}
+/** Deletes a chat with everything in it. */
+export async function removeChat(id) {
+  S.live.get(id)?.stop.abort();
+  S.live.delete(id);
+  await call('DELETE', `chats/${id}`);
+  dropTab(id);
+  if (S.chat?.id === id) goHome();
+  loadChats().catch(() => {});
+  loadApps().catch(() => {});
 }
 const moveChat = async (c, project) => { if (S.chat?.id === c.id) S.chat.project_id = project; await change(() => call('PATCH', `chats/${c.id}`, { project })); };
 
@@ -176,6 +205,7 @@ function chatRow(c) {
 }
 function drawChats() {
   if (!chatsEl) return;
+  drawAppsLink();
   const kids = [];
   if (!S.query) {
     kids.push(h('div.list-top', h('h3', 'Projects'), h('button.icon-btn', { type: 'button', title: 'New project', 'aria-label': 'New project', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [{ icon: 'folder', label: 'Empty project', run: async () => { const id = await makeProject(); if (id) openProject(id); } }, { icon: 'github', label: 'From a GitHub repository', run: openRepo }]) }, icon('plus'))));
@@ -275,7 +305,7 @@ function closeTab(id) {
   else goHome();
 }
 function tabStrip() {
-  const extra = S.view !== 'chat' ? { home: 'New chat', project: projectNow()?.name }[S.view] : S.chat.id == null ? S.chat.title : null;
+  const extra = S.view !== 'chat' ? { home: 'New chat', project: projectNow()?.name, apps: 'My apps' }[S.view] : S.chat.id == null ? S.chat.title : null;
   if (!S.tabs.length && S.view !== 'chat') return h('div.tabstrip');
   const strip = h('div.tabstrip', { role: 'group', 'aria-label': 'Open chats' },
     S.tabs.map((id) => {
@@ -326,7 +356,7 @@ export async function openChat(id, { stay } = {}) {
     arrive();
     addTab(id);
     const live = S.live.get(id);
-    if (live) c.messages.push(live.msg);
+    if (live) { c.messages.push(live.msg); if (live.msg.draft) c.files = live.msg.draft; }
     drawChats();
     drawMain();
     if (c.files.length && (c.mode === 'build' || S.pane)) refreshPreview(stay);
@@ -353,16 +383,17 @@ function drawMain() {
   composerEl = h('div.composer');
   if (S.view === 'home') bodyEl.replaceChildren(h('div.talk', homeView()));
   else if (S.view === 'project') bodyEl.replaceChildren(h('div.talk', projectView()));
+  else if (S.view === 'apps') bodyEl.replaceChildren(h('div.talk', appsView(S.apps, redrawApps)));
   else {
     threadEl = h('div.thread', { 'aria-live': 'off' });
     scrollEl = h('div.scroll', threadEl);
     bodyEl.replaceChildren(h('div.talk', scrollEl, h('div.dock', noteEl = h('div'), composerEl)));
     drawThread();
-    scrollEl.scrollTop = scrollEl.scrollHeight;
     if (S.chat.mode === 'build' || S.pane) { bodyEl.classList.add('split'); bodyEl.classList.toggle('show-talk', S.showTalk); bodyEl.append(placePane()); drawSpace(); }
     dockNote();
   }
   drawComposer();
+  if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight; // now that the message box has its height
   if (moved) travel(was);
 }
 /** Opens or closes the pane next to a chat without drawing the chat again. */
@@ -379,7 +410,7 @@ export function paneMoved() {
 export function dockNote() { if (noteEl && S.view === 'chat') noteEl.replaceChildren(...[trackNote(), roomNote()].filter(Boolean)); }
 /** Moves the message box from where it was on the last page to its new place. */
 function travel(was) {
-  if (still()) return;
+  if (still() || !composerEl.isConnected) return;
   const now = composerEl.getBoundingClientRect();
   const from = was ? { transform: `translate(${Math.abs(was.width - now.width) < 2 ? was.left - now.left : 0}px, ${was.top - now.top}px)` } : { transform: 'translateY(10px)', opacity: 0 };
   composerEl.animate([from, { transform: 'none' }], { duration: was ? 420 : 380, easing: 'cubic-bezier(.22, 1, .36, 1)' });
@@ -409,7 +440,7 @@ const keepDraft = () => { const t = composerEl?.querySelector('textarea'); if (t
 const HOME = {
   chat: { text: 'Several AIs work on it. You get one best answer.', ideas: ['Plan a weekend in Rome as a checklist', 'Compare three phones in a table', 'What can Sapphire do?'] },
   research: { text: 'A report from many sources, with links to each one.', ideas: ['Compare heat pumps and gas boilers', 'What is known about creatine?', 'How do solid-state batteries work?'] },
-  build: { text: 'Describe an app or script and watch it run next to the chat.', ideas: ['A habit tracker with streaks', 'A snake game with levels', 'A script that sorts my downloads'] },
+  build: { text: 'Describe an app. Sapphire builds it, tests it and fixes it before you get it.', ideas: ['A habit tracker with streaks', 'A snake game with levels', 'A script that sorts my downloads'] },
 };
 
 function homeView() {
@@ -445,6 +476,16 @@ function costly(mode) {
   if (prefs().panel?.length) return paid.filter((x) => prefs().panel.includes(x.id));
   return mode === 'build' && prefs().paid ? paid.map((x) => ({ ...x, name: 'Build' })) : [];
 }
+/** The best paid builders, while the user never said whether Build may use them. */
+function builders(mode) {
+  if (mode !== 'build' || S.view === 'chat' || S.model !== 'fusion' || prefs().paid !== undefined || prefs().panel?.length) return [];
+  const paid = S.models.filter((x) => x.ready && !x.spent && !x.free && !x.plan && !x.local).sort((a, b) => b.build - a.build);
+  return paid.filter((x, i) => paid.findIndex((y) => y.family === x.family) === i).slice(0, 2);
+}
+const mayPay = (paid) => async () => { await savePrefs({ paid }); drawComposer(); };
+const KINDS = { button: 'Button', a: 'Link', input: 'Field', textarea: 'Field', select: 'Field', img: 'Picture', svg: 'Picture', canvas: 'Drawing', h1: 'Heading', h2: 'Heading', h3: 'Heading', p: 'Text', li: 'Item', ul: 'List', table: 'Table', nav: 'Menu' };
+/** What the user pointed at in the app, in words. */
+const pointed = (p) => { const tag = /^\w+/.exec(p.at.split(' > ').at(-1))?.[0]; return `${KINDS[tag] || 'Part'}${p.text ? ` "${p.text}"` : ` ${p.at.split(' > ').at(-1)}`}`; };
 const busyChat = () => S.view === 'chat' && S.live.get(S.chat.id);
 
 export function drawComposer() {
@@ -453,7 +494,7 @@ export function drawComposer() {
   const hadFocus = old && document.activeElement === old;
   if (S.effort !== 'auto' && !effortsNow().includes(S.effort)) S.effort = 'auto';
   const live = busyChat();
-  const ta = h('textarea', { rows: 1, 'aria-label': 'Message', placeholder: S.view === 'chat' ? (S.chat.mode === 'build' ? 'Ask for a change' : 'Reply') : { chat: 'Ask anything', research: 'What should Sapphire research?', build: 'What do you want to build?' }[S.mode], value: S.draft });
+  const ta = h('textarea', { rows: 1, 'aria-label': 'Message', placeholder: S.view === 'chat' ? (S.point ? 'What should change about this?' : S.chat.mode !== 'build' ? 'Reply' : S.chat.files.length ? 'Ask for a change' : 'Say more about your idea') : { chat: 'Ask anything', research: 'What should Sapphire research?', build: 'What do you want to build?' }[S.mode], value: S.draft });
   const fit = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; };
   const send = h('button.send', { type: 'button', 'aria-label': live ? 'Stop' : 'Send', title: live ? 'Stop' : 'Send', onclick: () => (live ? live.stop.abort() : submit()) }, icon(live ? 'stop' : 'up'));
   const sync = () => { send.disabled = !live && !ta.value.trim() && !S.pics.length; };
@@ -468,9 +509,11 @@ export function drawComposer() {
   const fused = S.model === 'fusion';
   const mode = S.view === 'chat' ? S.chat.mode : S.mode;
   const dear = costly(mode);
+  const best = builders(mode);
   composerEl.classList.toggle('listening', dictating());
   composerEl.replaceChildren(...[
     S.pics.length && h('div.thumbs', S.pics.map((p, i) => h('div.thumb', h('img', { src: p, alt: 'Attached picture' }), h('button', { type: 'button', 'aria-label': 'Remove picture', onclick: () => { S.pics.splice(i, 1); drawComposer(); } }, icon('x'))))),
+    S.point && S.view === 'chat' && h('div.pointed', icon('point'), h('span', pointed(S.point)), h('button.icon-btn', { type: 'button', title: 'Leave it out', 'aria-label': 'Leave it out', onclick: () => { S.point = null; drawComposer(); } }, icon('x'))),
     ta,
     voiceBar() || h('div.tools', pick,
       h('button.icon-btn', { type: 'button', 'aria-label': 'Add a picture', title: 'Add a picture', onclick: () => pick.click() }, icon('clip')),
@@ -478,6 +521,7 @@ export function drawComposer() {
       h('span.grow'),
       h('button.pill', { type: 'button', 'data-tour': 'model', 'aria-haspopup': 'dialog', title: 'Choose a model and effort', onclick: (e) => pickModel(e.currentTarget) }, fused ? h('img', { src: '/icon-192.png', alt: '' }) : S.model === 'auto' ? icon('bolt') : null, h('span', fused ? 'Fusion' : S.model === 'auto' ? 'Best free' : modelNow()?.name || 'Choose a model'), S.effort === 'auto' ? null : h('em', EFFORTS[S.effort]), icon('down')),
       micButton(), send),
+    best.length && h('div.credit.ask-paid', { role: 'note' }, icon('info'), h('span', `Build is at its best with ${best.map((x) => x.name).join(' and ')}. They use credit from your ${[...new Set(best.map(serviceOf))].join(' and ')} account.`), h('button.btn.small.main', { type: 'button', onclick: mayPay(true) }, 'Use them'), h('button.btn.small', { type: 'button', onclick: mayPay(false) }, 'Stay free')),
     dear.length && creditNote(dear.map((x) => ({ name: x.name, from: serviceOf(x) }))),
     usesChatGPT() && h('p.plan-line', 'Using ChatGPT plan', h('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer' }, 'Manage usage'))].filter(Boolean));
   composerEl.ondragover = (e) => { e.preventDefault(); composerEl.classList.add('drop'); };
@@ -536,15 +580,16 @@ export function submit(redo = false, textOverride, { web = S.web } = {}) {
   const projectId = S.view === 'project' ? S.project : null;
   const temporary = S.view === 'home' && S.temp;
   S.drafts.delete(place());
-  const body = { chatId: S.chat?.id, projectId: projectId || undefined, temporary: temporary || undefined, mode, model: S.model, effort: S.effort === 'auto' ? undefined : S.effort, web, redo, ...(redo ? {} : { text, images: S.pics }) };
+  const body = { chatId: S.chat?.id, projectId: projectId || undefined, temporary: temporary || undefined, mode, model: S.model, effort: S.effort === 'auto' ? undefined : S.effort, web, redo, ...(redo ? {} : { text, images: S.pics, point: S.point || undefined }) };
   if (S.view !== 'chat') { Object.assign(S, { view: 'chat', project: null, chat: { id: null, title: text.slice(0, 52).replace(/^\p{Ll}/u, (c) => c.toUpperCase()) || 'Picture', mode, project_id: projectId, temporary, messages: [], files: [] } }); resetPane(); }
   const chat = S.chat;
   if (redo) while (chat.messages.at(-1)?.role === 'assistant') chat.messages.pop();
-  else chat.messages.push({ role: 'user', content: text || 'Look at this picture.', images: S.pics, fresh: true });
+  else chat.messages.push({ role: 'user', content: text || 'Look at this picture.', images: S.pics, point: S.point, fresh: true });
   const msg = { role: 'assistant', content: '', live: true, steps: [], fresh: true };
   chat.messages.push(msg);
   if (textOverride === undefined && !redo) S.draft = '';
   S.pics = [];
+  S.point = null;
   const live = { msg, chat, stop: new AbortController() };
   S.live.set(chat.id, live);
   drawMain();
@@ -569,7 +614,10 @@ async function run(live, body) {
     panelist: (d) => { msg.panel = msg.panel.map((x) => (x.id === d.id ? { ...x, ...d } : x)); },
     plan: (d) => { msg.plan = d; },
     text: (d) => { msg.content += d; }, think: (d) => { msg.think = (msg.think || '') + d; },
-    done: (d) => Object.assign(msg, d, { live: false }),
+    whole: (d) => { msg.content = d; }, check: (d) => { msg.check = d; }, questions: (d) => { msg.questions = d; },
+    // The app as it is now. It can be used while Sapphire goes on testing it.
+    draft: (d) => { msg.draft = d; if (S.view !== 'chat' || S.chat.id !== chat.id) return; S.chat.files = d; Object.assign(S, { ver: null, from: null }); refreshPreview(true); },
+    done: (d) => Object.assign(msg, d, { live: false, created: Date.now() }),
     any: redraw,
   };
   try {
@@ -584,7 +632,7 @@ async function run(live, body) {
   // What was learned from this message comes a moment later, from the background.
   if (msg.id && !chat.temporary && prefs().memory !== false) call('GET', `memory/new/${msg.id}`).then((list) => { if (!list.length) return; msg.learned = list; if (S.view === 'chat' && S.chat?.id === chat.id) updateLive(msg); }).catch(() => {});
   if (S.view === 'chat' && S.chat?.id === chat.id) {
-    updateLive(msg, true);
+    updateLive(msg, 'end');
     if (msg.id) for (const old of outdated(msg)) updateLive(old, true);
     dockNote();
     if (chat.mode === 'build' || msg.files || /<file\s/.test(msg.content)) {
@@ -593,17 +641,21 @@ async function run(live, body) {
       const files = (await call('GET', `chats/${chat.id}`).catch(() => null))?.files;
       if (files && S.chat?.id === chat.id) {
         S.chat.files = files;
-        Object.assign(S, { previewError: null, ver: null, from: null });
+        const same = msg.draft?.length === files.length && files.every((f) => msg.draft.some((d) => d.path === f.path && d.content === f.content));
+        delete msg.draft;
+        S.ver = S.from = null;
+        if (same) filesSaved(); else S.previewError = null;
         const first = msg.files?.find((p) => files.some((f) => f.path === p));
-        if (chat.mode === 'build' || !first) await refreshPreview(); else openFile(first, null, { quiet: true });
+        if (same); else if (chat.mode === 'build' || !first) await refreshPreview(); else openFile(first, null, { quiet: true });
       }
     }
     keepDraft();
     drawComposer();
     loadContext();
-  } else if (!msg.stopped) toast(msg.error ? `"${chat.title}" ran into a problem.` : `"${chat.title}" is ready.`, { mood: msg.error ? 'puzzled' : 'happy' });
+  } else if (!msg.stopped) toast(msg.error ? `"${chat.title}" ran into a problem.` : msg.questions ? `"${chat.title}" has a question for you.` : `"${chat.title}" is ready.`, { mood: msg.error ? 'puzzled' : 'happy' });
   loadModels().then(() => { if (S.view === 'home') drawComposer(); }).catch(() => {});
   loadChats().catch(() => {});
+  if (msg.files) loadApps().catch(() => {});
 }
 
 /** Runs `fn` at most every `ms`, and less often when it takes long itself, so a very long answer never slows typing. */
@@ -626,8 +678,22 @@ function rise(m, key, el, delay = 0) {
   if (age < 420) { el.classList.add('in'); el.style.animationDelay = `${-Math.round(age)}ms`; }
   return el;
 }
-const userMsg = (m) => rise(m, 'all', h('div.msg.user', m.images?.length ? h('div.pics', m.images.map((s) => h('img', { src: s, alt: 'Attached picture' }))) : null, h('div.bubble', m.content),
+const userMsg = (m) => rise(m, 'all', h('div.msg.user', m.images?.length ? h('div.pics', m.images.map((s) => h('img', { src: s, alt: 'Attached picture' }))) : null, m.point ? h('div.pointed', icon('point'), h('span', pointed(m.point))) : null, h('div.bubble', m.content),
   h('div.foot', h('button.icon-btn', { type: 'button', title: 'Copy', 'aria-label': 'Copy your message', onclick: () => copy(m.content) }, icon('copy')))));
+
+/** Renews a message around its thought process, which stays in place: a new box would flicker and lose its scroll, selection and clicks. */
+function keepThoughts(old, el) {
+  const [kept, next] = [old, el].map((x) => x.querySelector(':scope > details.think'));
+  if (!kept || !next) return false;
+  const [now, then] = [kept, next].map((x) => x.lastChild.firstChild);
+  if (then.data.startsWith(now.data)) now.appendData(then.data.slice(now.length)); else now.data = then.data;
+  const parts = [...el.childNodes];
+  const at = parts.indexOf(next);
+  for (const x of [...old.childNodes]) if (x !== kept) x.remove();
+  kept.before(...parts.slice(0, at));
+  kept.after(...parts.slice(at + 1));
+  return true;
+}
 
 function updateLive(msg, final) {
   const at = S.chat.messages.indexOf(msg);
@@ -635,14 +701,13 @@ function updateLive(msg, final) {
   if (!old) return;
   const near = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 90;
   const drafts = new Map([...old.querySelectorAll('.draft')].map((d) => [d.dataset.id, d.scrollTop]));
-  const thinkAt = old.querySelector('details.think > div')?.scrollTop;
   const focus = old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  const el = aiMsg(msg);
-  old.replaceWith(el);
+  let el = aiMsg(msg);
+  if (keepThoughts(old, el)) el = old; else old.replaceWith(el);
   for (const d of el.querySelectorAll('.draft')) d.scrollTop = drafts.get(d.dataset.id) || 0;
-  if (thinkAt) { const t = el.querySelector('details.think > div'); if (t) t.scrollTop = thinkAt; }
   if (focus) el.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
-  if (near && !final) scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (near && (!final || final === 'end')) scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (msg.live) drawWriting();
 }
 
 export const redraw = (m) => updateLive(m, true);
@@ -655,16 +720,35 @@ function oldPicture(p) {
   return fig;
 }
 
+const some = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
+/** What came out of testing an app, with the details behind it. */
+function checkRow(m) {
+  const { tested, fixed, left, polished, halted } = m.check;
+  if (!tested && !fixed.length && !left.length) return null;
+  const did = [tested ? 'Opened and tested it' : 'Checked the files', fixed.length && `fixed ${some(fixed.length, 'problem')}`, polished && 'improved the look'].filter(Boolean).join(', ');
+  const text = left.length ? `${did}. ${some(left.length, 'problem')} left` : fixed.length || polished ? did : halted ? `${did}, but the last check stopped early` : `${did}, no problems found`;
+  const part = (title, list) => (list?.length ? [h('b', title), h('ul', list.map((x) => h('li', x)))] : null);
+  const last = S.chat.messages.at(-1) === m && !S.live.has(S.chat.id);
+  return h(`div.checked${left.length ? '.bad' : ''}`, fixed.length || left.length || polished
+    ? h('details', { open: m.openCheck, ontoggle: (e) => { m.openCheck = e.currentTarget.open; } }, h('summary', icon(left.length ? 'info' : 'check'), h('span', text)), h('div', part('Still wrong', left), part('Fixed', fixed), part('Improved', polished)))
+    : h('p', icon('check'), h('span', text)),
+  left.length && last ? h('button.btn.small.main', { type: 'button', onclick: () => submit(false, `These problems are still in the app, fix them:\n${left.map((x) => `- ${x}`).join('\n')}`, { web: false }) }, 'Fix it') : null);
+}
+
 function aiMsg(m) {
   const el = h('div.msg.ai');
   const said = m.content;
   const again = () => updateLive(m, true);
   const work = [];
   const steps = m.live || m.steps?.length ? (m.steps || []) : [];
+  const idea = steps.find((s) => s.id === 'ask' && !s.done);
+  // Questions can be answered until something was said after them.
+  const asks = m.questions && S.chat.messages.at(-1) === m;
   const research = steps.find((s) => s.id === 'research') || (m.queries && { id: 'research', done: true, label: m.sources ? `Read ${m.sources.length} sources` : 'Nothing useful found online', queries: m.queries });
   const step = (s) => rise(m, s.id, h('div.step', s.done || !m.live ? rise(m, `${s.id} done`, icon('check')) : spin(), h('span', s.done || !m.live ? null : { class: 'busy', style: phase(1800) }, s.label), s.id === 'research' && s.queries?.length ? s.queries.map((q, i) => rise(m, `q${q}`, h('span.query', q), i * 50)) : null));
   // While it works, the gem breathes above the steps.
   if (m.live && !said) work.push(h('div.thinking', { role: 'status' }, h('img.gem-live', { src: '/icon-192.png', alt: '', style: phase(2400) }), h('span.busy', { style: phase(1800) }, 'Thinking')));
+  if (idea && m.live) work.push(step(idea));
   const hub = steps.find((s) => s.id === 'github');
   if (hub?.label && (m.live || hub.done)) work.push(step(hub));
   if (research) work.push(step(research));
@@ -692,7 +776,8 @@ function aiMsg(m) {
   if (m.paid?.length) el.append(rise(m, 'paid', creditNote(m.paid)));
   if (m.think) el.append(h('details.think', { open: m.openThink, ontoggle: (e) => { m.openThink = e.currentTarget.open; } }, h('summary', 'Thought process'), h('div', m.think)));
 
-  if (m.compare) el.append(compareView(m));
+  if (asks) el.append(rise(m, 'answer', questionCard(m)));
+  else if (m.compare) el.append(compareView(m));
   else if (m.content) {
     const build = splitBuild(m.id ? said : progress(said, { live: m.live }));
     if (build.prose) {
@@ -703,9 +788,12 @@ function aiMsg(m) {
     }
     if (build.files.length) {
       el.append(h('div.files', build.files.map((f) => rise(m, f.path, h('button.file-card', { type: 'button', disabled: f.gone || (f.open && m.live), onclick: () => openFile(f.path, m.versions?.[f.path]) },
-        f.open && m.live ? spin() : icon(f.gone ? 'trash' : 'file'), h('b', f.path), h('small', f.gone ? 'Removed' : f.open ? (m.live ? `Writing, ${f.lines} lines` : 'Not finished') : [S.chat.mode === 'build' ? `${f.lines} lines` : kindOf(f.path) || 'File', m.versions?.[f.path] > 1 && `version ${m.versions[f.path]}`].filter(Boolean).join(', ')))))));
+        f.open && m.live ? spin() : icon(f.gone ? 'trash' : 'file'), h('b', f.path), h('small', f.gone ? 'Removed' : f.changes !== undefined ? (f.open && m.live ? 'Changing' : `Changed in ${some(f.changes, 'place')}`) : f.open ? (m.live ? `Writing, ${f.lines} lines` : 'Not finished') : [S.chat.mode === 'build' ? `${f.lines} lines` : kindOf(f.path) || 'File', m.versions?.[f.path] > 1 && `version ${m.versions[f.path]}`].filter(Boolean).join(', ')))))));
     }
   }
+  const late = m.live && said && steps.find((s) => ['rest', 'check'].includes(s.id) && !s.done);
+  if (late) el.append(h('div.work', step(late)));
+  if (m.check && !m.live) { const row = checkRow(m); if (row) el.append(rise(m, 'check', row)); }
   if (m.content && !m.compare && S.chat.mode !== 'research') splitBuild(said).proposed.forEach((p, n) => el.append(rise(m, `proposal ${n}`, proposalCard(m, p, n))));
   if (m.pictures) for (const p of m.pictures) el.append(rise(m, p.url, oldPicture(p)));
   if (m.sources?.length && !m.live) el.append(h('div.sources', { 'aria-label': 'Sources' }, m.sources.slice(0, m.allSources ? 99 : 6).map((s, i) => rise(m, s.url, h('a', { href: s.url, target: '_blank', rel: 'noreferrer', title: s.url }, h('span.cite', String(i + 1)), h('span', s.title)), i * 40)),
@@ -714,7 +802,7 @@ function aiMsg(m) {
     m.passages.length > 4 && !m.allPassages ? h('button.btn.small', { type: 'button', onclick: () => { m.allPassages = true; again(); } }, `${m.passages.length - 4} more`) : null));
   if (m.error) el.append(problemRow({ text: m.error, need: m.need, again: () => submit(true) }));
   if (m.offer && !m.live && !m.error && prefs().paid === undefined && S.chat.messages.at(-1) === m) el.append(paidRow({ names: m.offer, again: () => submit(true), no: again }));
-  if (!m.live && (m.content || m.stopped || m.pictures)) {
+  if (!m.live && !asks && (m.content || m.stopped || m.pictures)) {
     const last = S.chat.messages.at(-1) === m;
     const pick = m.kept && m.panel?.find((p) => p.id === m.kept);
     const by = [pick ? `Your pick: ${pick.name}` : m.model, m.ms && `${(m.ms / 1000).toFixed(m.ms < 1e4 ? 1 : 0)} s`, m.cost && about(m.cost), m.stopped && 'Stopped', ...(m.notes || [])].filter(Boolean).join(' · ');

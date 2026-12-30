@@ -31,7 +31,7 @@ export function dropStep(raw, n) {
     While it is still writing, the first open step is the one it is busy with. */
 export function progress(text, { live } = {}) {
   const marks = new Set([...text.matchAll(/<done\s+step="?(\d+)"?\s*\/?>/gi)].map((m) => Number(m[1])));
-  const written = [...text.matchAll(/<file\s+path="([^"]+)"\s*>[\s\S]*?<\/file>/g)].map((m) => m[1]);
+  const written = [...text.matchAll(/<(file|edit)\s+path="([^"]+)"\s*>[\s\S]*?<\/\1>/g)].map((m) => m[2]);
   const clean = text.replace(/[ \t]*<done\s+step="?\d+"?\s*\/?>[ \t]*(<\/done>)?\n?/gi, '').replace(/<do(n(e(\s[^>]*)?)?)?$/i, '');
   if (!marks.size && !written.length && !live) return clean;
   let n = 0;
@@ -39,8 +39,8 @@ export function progress(text, { live } = {}) {
   let inside = false; // files are left alone
   let ended = false; // only the first checklist is the plan
   return clean.split('\n').map((l) => {
-    if (/^\s*<file\s/.test(l)) inside = true;
-    if (/<\/file>/.test(l)) inside = false;
+    if (/^\s*<(file|edit)\s/.test(l)) inside = true;
+    if (/<\/(file|edit)>/.test(l)) inside = false;
     const m = !inside && !ended && TASK.exec(l);
     if (!m) { if (n && l.trim() && !/^\s/.test(l)) ended = true; return l; }
     n++;
@@ -180,7 +180,7 @@ export function isBlock(raw) {
 }
 /** Replaces the nth place where a block stands in an answer, outside its files. Null when it is not there. */
 export function swap(content, from, to, nth = 0) {
-  const files = [...content.matchAll(/<file\s+path="[^"]+"\s*>[\s\S]*?(<\/file>|$)/g)].map((m) => [m.index, m.index + m[0].length]);
+  const files = [...content.matchAll(/<(file|edit)\s+path="[^"]+"\s*>[\s\S]*?(<\/\1>|$)/g)].map((m) => [m.index, m.index + m[0].length]);
   for (let at = content.indexOf(from), seen = 0; at >= 0; at = content.indexOf(from, at + 1)) {
     const whole = (at === 0 || /\s/.test(content[at - 1])) && (at + from.length === content.length || content[at + from.length] === '\n' || content[at + from.length] === '\r');
     if (!whole || files.some(([a, b]) => at >= a && at < b) || seen++ < nth) continue;

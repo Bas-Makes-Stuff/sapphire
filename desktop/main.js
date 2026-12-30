@@ -2,6 +2,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, Menu, Tray, globalShortcut, screen, shell, dialog, session, systemPreferences } from 'electron';
+import * as tester from './tester.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
@@ -28,7 +29,7 @@ async function launch() {
   const { start } = await import('../server/index.js');
   const { installOnClose } = await import('../server/updates.js');
   const { getSetup, saveSetup } = await import('../server/config.js');
-  const served = await start(0, { quick, ...(app.isPackaged ? { install } : {}) });
+  const served = await start(0, { quick, tester, apps, ...(app.isPackaged ? { install } : {}) });
   app.on('will-quit', () => { globalShortcut.unregisterAll(); if (!installing && !shuttingDown) installOnClose(); });
   home = served.url;
   door = served.open;
@@ -118,6 +119,40 @@ function openBox() {
   stayInside(box);
   box.loadURL(`${home}/quick.html`);
 }
+
+/* ---------- apps from Build in a window of their own ---------- */
+
+const running = new Map(); // chat -> its window
+const apps = {
+  isOpen: (id) => running.has(id),
+  async open(id, name) {
+    if (running.get(id)?.leaving) await apps.close(id);
+    const old = running.get(id);
+    if (old) { old.w.setTitle(name); if (old.w.isMinimized()) old.w.restore(); old.w.show(); old.w.focus(); return; }
+    const w = new BrowserWindow({
+      width: 1000, height: 760, minWidth: 340, minHeight: 320, show: false, title: name, autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
+      webPreferences: { ...SAFE, backgroundThrottling: false },
+    });
+    const app = { w, leaving: false };
+    running.set(id, app);
+    w.on('page-title-updated', (e) => e.preventDefault());
+    w.once('ready-to-show', () => { if (!app.leaving) w.show(); });
+    // What was typed a moment ago is still on its way to the library, so the window goes out of sight first.
+    w.on('close', (e) => {
+      if (quitting || shuttingDown) return;
+      e.preventDefault();
+      if (app.leaving) return;
+      app.leaving = true;
+      w.hide();
+      setTimeout(() => { if (!w.isDestroyed()) w.destroy(); }, 500);
+    });
+    w.on('closed', () => { running.delete(id); win?.webContents.executeJavaScript(`dispatchEvent(new CustomEvent('app-closed', { detail: ${Number(id)} }))`).catch(() => {}); });
+    stayInside(w);
+    w.loadURL(`${home}/run.html#${Number(id)}`);
+  },
+  close: (id) => new Promise((done) => { const app = running.get(id); if (!app) { done(); return; } app.w.once('closed', () => done()); app.w.close(); }),
+  changed: (id) => { running.get(id)?.w.webContents.executeJavaScript("dispatchEvent(new Event('app-changed'))").catch(() => {}); },
+};
 
 let installing = false;
 let shuttingDown = false; // Windows itself is closing: no time to install anything

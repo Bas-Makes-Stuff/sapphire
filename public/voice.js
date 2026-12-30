@@ -11,7 +11,7 @@ export const dictating = () => Boolean(now);
 /** What the message box shows instead of its buttons while it listens. */
 export const voiceBar = () => now?.bar;
 export const cancelVoice = () => { if (now?.stage === 'on') now.cancel(); };
-export const finishVoice = () => { if (now?.stage === 'on') now.stop(); };
+const finishVoice = () => { if (now?.stage === 'on') now.stop(); };
 
 /** Mono sound as a WAV file, in base64, which every service reads. */
 function wav(sound) {

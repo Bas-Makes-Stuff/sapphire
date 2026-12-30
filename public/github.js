@@ -1,11 +1,11 @@
 /* GitHub in the window: pick a repository, save files to it, and send the issues and comments an AI proposed. */
 import { h, icon, call, toast, spin, dropDialog } from './ui.js';
 import { S, openProject, projectNow, redraw, reloadProjects } from './app.js';
-import { connect, web } from './connect.js';
+import { connect, doneMark, web } from './connect.js';
 
 export const onGithub = () => Boolean(S.providers.find((p) => p.id === 'github')?.connected);
 /** Runs something that needs GitHub, after connecting it when that is still to do. */
-export const withGithub = (run) => (onGithub() ? run() : connect('github', { then: () => { if (onGithub()) run(); } }));
+const withGithub = (run) => (onGithub() ? run() : connect('github', { then: () => { if (onGithub()) run(); } }));
 
 function dialog(cls, ...kids) {
   const d = h(`dialog.${cls}`, kids);
@@ -104,7 +104,7 @@ export const saveToGithub = () => withGithub(async () => {
       const direct = info.empty || way === 'main';
       const r = await call('POST', `chats/${chat.id}/github/save`, { repo: info.repo, paths: [...chosen], message: message.value, branch: direct ? undefined : branch.value.trim(), pull: !direct });
       chat.repo = info.repo;
-      d.firstChild.replaceChildren(h('div.yes', h('span.ring', icon('check')), h('h2', r.pull ? `Pull request #${r.pull} is ready` : 'Saved to GitHub'), h('p.hint', r.note || `${r.files || 1} ${(r.files || 1) === 1 ? 'file' : 'files'} on ${r.branch} in ${info.repo}.`), h('div.row', web(r.url, 'Open on GitHub'), h('button.btn.main', { type: 'button', onclick: () => d.close() }, 'Done'))));
+      d.firstChild.replaceChildren(h('div.yes', doneMark(), h('h2', r.pull ? `Pull request #${r.pull} is ready` : 'Saved to GitHub'), h('p.hint', r.note || `${r.files || 1} ${(r.files || 1) === 1 ? 'file' : 'files'} on ${r.branch} in ${info.repo}.`), h('div.row', web(r.url, 'Open on GitHub'), h('button.btn.main', { type: 'button', onclick: () => d.close() }, 'Done'))));
     } catch (x) { err.textContent = x.message; err.hidden = false; draw(); }
   } }, h('h2', 'Save to GitHub'), h('p.hint', 'Repository: ', where), list, h('label.field', h('span', 'What changed'), message), ways, how, err,
   h('div.row.end', h('button.btn', { type: 'button', onclick: () => d.close() }, 'Cancel'), go)));

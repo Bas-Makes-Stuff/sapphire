@@ -1,12 +1,12 @@
 /* How much text goes along with a question, and making that less without losing what was said. */
 import { all, get, run } from './db.js';
-import { modelsFor, freeModels, runFirst } from './providers.js';
+import { modelsFor, available, runFirst } from './providers.js';
 import { stripFiles } from './engine.js';
 import { tokens } from './tokens.js';
 import { HttpError, ProviderError } from './errors.js';
 
 /** The part of a chat's messages that an AI gets, in characters. The less text, the longer every limit and plan lasts. */
-export const roomFor = (mode, full) => (full ? 60000 : mode === 'build' ? 24000 : 14000);
+const roomFor = (mode, full) => (full ? 60000 : mode === 'build' ? 24000 : 14000);
 
 const said = (x) => `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
 
@@ -49,7 +49,7 @@ export async function compact({ user, prefs, chat, messages, model, signal }) {
   const models = await modelsFor(user.id);
   // A chat with one of the user's own AIs stays with that AI.
   const picked = models.find((x) => x.id === model && x.ready);
-  const who = picked ? [picked] : freeModels(models, { plans: model === 'fusion' && prefs.plans !== false });
+  const who = picked ? [picked] : available(models, { plans: model === 'fusion' && prefs.plans !== false });
   if (!who.length) throw new ProviderError('limit', 'No AI can do this right now. Try again shortly.');
 
   const pieces = [''];
@@ -62,7 +62,7 @@ export async function compact({ user, prefs, chat, messages, model, signal }) {
   const use = { in: 0, out: 0, cost: 0 };
   for (const piece of pieces) {
     const { text } = await runFirst(user.id, who, [{ role: 'system', content: ORDER }, { role: 'user', content: `${notes ? `<notes_so_far>\n${notes}\n</notes_so_far>\nTake over what still matters from these notes.\n\n` : ''}<conversation>\n${piece.trim()}\n</conversation>` }],
-      { effort: 'quick', signal, onUse: (u) => { use.in += u.in; use.out += u.out; }, onCost: (c) => { use.cost += c; } });
+      { effort: 'low', signal, onUse: (u) => { use.in += u.in; use.out += u.out; }, onCost: (c) => { use.cost += c; } });
     notes = text.trim().slice(0, 6000);
   }
   addUse(chat.id, use);

@@ -291,7 +291,7 @@ function start(args) {
 }
 
 /** Asks the installed Claude Code whether it is signed in with a plan. Never reads the login itself. */
-export function claudeStatus() {
+function claudeStatus() {
   return new Promise((resolve, reject) => {
     let child;
     try { child = start(['auth', 'status']); } catch { return resolve('missing'); }

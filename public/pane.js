@@ -5,6 +5,7 @@ import { S, prefs, submit, paneMoved } from './app.js';
 import { markdown, highlight } from './md.js';
 import { sideBySide, words, count } from './diff.js';
 import { saveToGithub } from './github.js';
+import { sapph, sapphOrGem } from './sapph.js';
 
 const KIND = { md: 'Document', markdown: 'Document', mmd: 'Diagram', mermaid: 'Diagram', svg: 'Drawing', csv: 'Table', tsv: 'Table', html: 'Page', htm: 'Page', jsx: 'Component', tsx: 'Component' };
 const extOf = (p) => p.split('.').pop().toLowerCase();
@@ -54,7 +55,7 @@ export function openFile(path, n, { quiet } = {}) {
   paneMoved();
   refreshPreview(true);
 }
-export function closePane() { editing = null; S.pane = false; S.showTalk = true; paneMoved(); }
+function closePane() { editing = null; S.pane = false; S.showTalk = true; paneMoved(); }
 
 /** Loads the files into the preview again. */
 export async function refreshPreview(keepTab) {
@@ -112,7 +113,7 @@ function problem(text) {
 function fixBar() {
   const f = fileNow();
   const app = isApp(f);
-  return h('div.fixbar', { role: 'alert' }, h('span', { title: S.previewError }, `Problem in ${app ? 'the app' : f.path}: ${S.previewError}`),
+  return h('div.fixbar', { role: 'alert' }, sapph('puzzled'), h('span', { title: S.previewError }, `Problem in ${app ? 'the app' : f.path}: ${S.previewError}`),
     h('button.btn.small.main', { type: 'button', disabled: S.live.has(S.chat.id), onclick: () => { const t = S.previewError; S.previewError = null; submit(false, app ? `The app shows this error when it runs, fix it:\n${t}` : `Fix this error in ${f.path}:\n${t}`, { web: false }); } }, 'Fix it'));
 }
 
@@ -300,7 +301,7 @@ export function drawSpace(keep) {
   }
 
   let body;
-  if (!f) body = h('div.blank', icon('build'), h('p', live ? 'Your app shows up here when the files are ready.' : building() ? 'Nothing built yet.' : 'This file was removed.'));
+  if (!f) body = h('div.blank.wait', sapphOrGem(live ? 'happy' : 'calm'), h('p', live ? 'Your app shows up here when the files are ready.' : building() ? 'Nothing built yet. Tell me in the chat what you want to make.' : 'This file was removed.'));
   else if (S.tab === 'preview') body = previewOf(f);
   else {
     const main = S.tab === 'code' ? codeOf(f) : changesOf(f);

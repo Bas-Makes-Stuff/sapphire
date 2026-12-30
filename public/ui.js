@@ -1,31 +1,7 @@
-const PATHS = {
-  left: 'm14 7-5 5 5 5', chev: 'm10 7 5 5-5 5', table: 'M4 5h16v14H4zM4 10h16M4 14.500h16M10 10v9', list: 'M10 6.500h10M10 12h10M10 17.500h10M4 6.500l1 1 2-2M4 12l1 1 2-2M4 17.500l1 1 2-2',
-  github: 'M9.500 20v-3.200c-3 .8-3.900-1.300-4.500-2M14.500 20v-3.600c0-1-.3-1.600-.8-2 2.800-.3 5.300-1.300 5.300-5.200 0-1.200-.4-2.200-1.100-3 .1-.4.500-1.600-.1-2.700 0 0-1-.2-3.100 1.200a10.500 10.500 0 0 0-5.400 0C7.200 3.300 6.200 3.500 6.200 3.500c-.6 1.100-.2 2.300-.1 2.700-.7.8-1.100 1.800-1.100 3 0 3.900 2.500 4.900 5.300 5.200-.4.400-.7 1-.8 1.800',
-  branch: 'M7 4v11M7 15a2.300 2.300 0 1 0 0 4.600A2.300 2.300 0 0 0 7 15ZM17 4.500a2.300 2.300 0 1 0 0 4.600 2.300 2.300 0 0 0 0-4.600ZM17 9.100c0 4-6 3.400-9.500 6.200',
-  spark: 'M11 4.500 12.700 9.800 18 11.500 12.700 13.200 11 18.500 9.300 13.200 4 11.500 9.300 9.800 11 4.500ZM18.500 16v4M16.500 18h4', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM12 8v4.500l3 2', right: 'M5 12h13M13 7l5 5-5 5',
-  mic: 'M12 4a2.700 2.700 0 0 0-2.700 2.700v5a2.700 2.700 0 0 0 5.400 0v-5A2.700 2.700 0 0 0 12 4ZM6 11.500a6 6 0 0 0 12 0M12 17.500V21M9 21h6',
-  memory: 'M7 4h10v16l-5-4-5 4V4Z', ghost: 'M6 20v-9a6 6 0 0 1 12 0v9l-2-1.700-2 1.700-2-1.700-2 1.700-2-1.700ZM10 11h.01M14 11h.01',
-  pickaxe: 'M7.500 5.200C12.500 3.600 20.400 11.500 18.800 16.500 17.200 13.200 10.800 6.800 7.500 5.200ZM13.800 10.200 4.500 19.500',
-  plus: 'M12 5v14M5 12h14', search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20 20l-4-4', side: 'M4 5h16v14H4zM9.5 5v14', image: 'M4 5h16v14H4zM8.5 10.2a1 1 0 1 0 0-.1M5 18l5-5 3 3 2.500-2.500L20 18',
-  chat: 'M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-4.500 3.500V16H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z', research: 'M5 4h9l5 5v5M14 4v5h5M5 4v16h6M16 14.500a2.700 2.700 0 1 0 0 5.400 2.700 2.700 0 0 0 0-5.400ZM21 22l-2.800-2.800',
-  build: 'm8.500 8-4.500 4 4.500 4M15.500 8l4.500 4-4.500 4M13.500 5l-3 14', gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.800a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400ZM9 14.800a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400Z',
-  globe: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16', clip: 'M19 11.500 12 18.500a4.300 4.300 0 0 1-6-6l7.500-7.500a2.900 2.900 0 0 1 4 4L10 16.500a1.400 1.400 0 0 1-2-2l6.500-6.500',
-  up: 'M12 19V6M6 11.500 12 5.500l6 6', stop: 'M7 7h10v10H7z', down: 'm7 10 5 5 5-5', x: 'M6 6l12 12M18 6 6 18', check: 'm5 12.500 4.500 4.500L19 7.500', copy: 'M9 9h10v10H9zM5 15V5h10', redo: 'M19 12a7 7 0 1 1-2.200-5.100M19 4v4h-4',
-  dots: 'M6 12h.01M12 12h.01M18 12h.01', pin: 'M9 4h6l-1 6 3 3H7l3-3-1-6ZM12 13v7', pen: 'M5 19l1-4L16 5l3 3L9 18l-4 1Z', trash: 'M5 7h14M10 7V4.500h4V7M7 7l1 12.500h8L17 7', save: 'M12 4v11M7.500 11 12 15.500 16.500 11M5 19.500h14',
-  gauge: 'M5 17a8 8 0 1 1 14 0M12 14l4-4.500', bolt: 'M13 3 6 13.500h5L10.500 21 18 10.500h-5L13 3Z', eye: 'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6ZM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5Z', out: 'M10 5H5v14h5M14 8l4 4-4 4M18 12H9', open: 'M13 5h6v6M19 5l-8 8M17 14v5H5V7h5',
-  file: 'M7 4h7l4 4v12H7zM14 4v4h4', folder: 'M4 6.500a1 1 0 0 1 1-1h4.500l2 2.500H19a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z', key: 'M8 9.500a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM11 11l8-7M16 6.500l2.500 3', look: 'M12 4a8 8 0 0 0 0 16c2 0 1.500-1.700 1-2.500-.7-1.200.2-2.500 1.500-2.500H17a3 3 0 0 0 3-3c0-4.500-3.600-8-8-8ZM8 11h.01M11 8h.01M15 8.500h.01', user: 'M12 4.500a3.700 3.700 0 1 0 0 7.400 3.700 3.700 0 0 0 0-7.400ZM5 20c.7-3.600 3.500-5.500 7-5.500s6.300 1.900 7 5.500', mail: 'M4 6h16v12H4zM4.500 7l7.500 6 7.500-6', merge: 'M6 4v3c0 4 6 4 6 8v5M18 4v3c0 4-6 4-6 8M9 17l3 3 3-3',
-};
-export function icon(name, cls = '') {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('viewBox', '0 0 24 24');
-  s.setAttribute('class', `i ${cls}`);
-  s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  p.setAttribute('d', PATHS[name] || '');
-  if (name === 'dots' || name === 'look') s.style.strokeWidth = name === 'dots' ? 2.6 : '';
-  s.append(p);
-  return s;
-}
+import { icon } from './icons.js';
+import { sapph } from './sapph.js';
+
+export { icon };
 
 /** h('button.btn.main', { onclick }, 'Save') */
 export function h(spec, props, ...kids) {
@@ -71,8 +47,10 @@ export function glide(group, key) {
 
 const leave = (el, ms, done) => { el.classList.add('bye'); setTimeout(() => { el.remove(); done?.(); }, still() ? 0 : ms); };
 
-export function toast(text, ms = 3200) {
-  const t = h('div.toast', text);
+/** A line at the bottom that goes away by itself. With a mood, Sapph comes along. */
+export function toast(text, options = {}) {
+  const { ms = 3200, mood } = typeof options === 'number' ? { ms: options } : options;
+  const t = h('div.toast', mood && sapph(mood), h('span', text));
   const box = document.getElementById('toasts');
   box.append(t);
   // Reopening moves it above any open dialog.
@@ -81,14 +59,41 @@ export function toast(text, ms = 3200) {
   setTimeout(() => leave(t, 200, () => { if (!box.childElementCount) box.hidePopover(); }), ms);
 }
 
-export async function call(method, url, body, signal) {
+async function request(method, url, body, signal) {
+  const file = body instanceof Blob;
   let res;
   try {
-    res = await fetch(`/api/${url}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal });
-  } catch { throw new Error('Sapphire lost its connection. Restart the app.'); }
+    res = await fetch(`/api/${url}`, { method, headers: body === undefined || file ? {} : { 'Content-Type': 'application/json' }, body: file || body === undefined ? body : JSON.stringify(body), signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new Error('Sapphire lost its connection. Restart the app.');
+  }
+  if (res.ok) return res;
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: res.status, need: j.need });
-  return j;
+  throw Object.assign(new Error(j.error || 'Something went wrong.'), { status: res.status, need: j.need });
+}
+export const call = async (...a) => (await request(...a)).json().catch(() => ({}));
+/** Asks for something that arrives in parts and hands each part to `on`, by its type. */
+export async function stream(url, body, signal, on) {
+  const reader = (await request('POST', url, body, signal)).body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    const parts = (rest + value).split('\n\n');
+    rest = parts.pop();
+    for (const p of parts) { const e = JSON.parse(p.slice(6)); on[e.type]?.(e.data); }
+    on.any?.();
+  }
+}
+/** An amount in dollars, short. */
+export const money = (n) => (n > 0 && n < 0.01 ? 'under $0.01' : `$${n.toFixed(2)}`);
+export const about = (n) => (n < 0.01 ? money(n) : `about ${money(n)}`);
+const listed = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]);
+/** Says that AIs may cost credit, and from which account. `paid` is a list of { name, from }. */
+export function creditNote(paid) {
+  const from = [...new Set(paid.map((x) => x.from))];
+  return h('p.credit', { role: 'note' }, icon('info'), h('span', `Note: ${listed([...new Set(paid.map((x) => x.name))])} may use credit from your ${listed(from)} ${from.length > 1 ? 'accounts' : 'account'}.`));
 }
 
 let openPop = null;

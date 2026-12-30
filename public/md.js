@@ -1,7 +1,7 @@
 // Small, safe Markdown renderer: everything is escaped first, then marked up.
 import { cells, isRule } from './live.js';
 
-export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 const WORDS = new Set(('abstract and as async await break case catch class const continue def default del do elif else enum except export extends false finally fn for from func function global if implements import in include instanceof interface is lambda let match mod mut namespace new nil none not null or package pass private protected public pub raise return self static struct super switch this throw trait true try type typeof undefined unless until use using var void when where while with yield None True False echo param foreach begin end process').split(' '));
 
@@ -61,7 +61,7 @@ function inline(raw, sources) {
   return s.replace(/\u0001(\d+)\u0002/g, (_, i) => keep[i]).replace(/\u0001(\d+)\u0002/g, (_, i) => keep[i]);
 }
 
-export const codeBlock = (code, lang) =>
+const codeBlock = (code, lang) =>
   `<div class="code"><div class="code-top"><span>${esc(lang || 'text')}</span><button type="button" data-copy-code>Copy</button></div><pre><code>${highlight(code, lang)}</code></pre></div>`;
 
 /** `blocks` collects the checklists and tables, with their own text and title, so the page can bring them to life. */

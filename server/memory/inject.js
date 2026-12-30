@@ -26,7 +26,7 @@ export function rank(memories, message) {
 }
 
 /** Picks what is worth sending: all of it while it is little, otherwise lasting wishes first and then what fits the message. */
-export function relevant(memories, message, room) {
+function relevant(memories, message, room) {
   const always = (m) => m.category === 'preference' || m.category === 'constraint';
   const ranked = rank(memories, message);
   const order = [...ranked.filter((x) => always(x.m)), ...ranked.filter((x) => !always(x.m))];

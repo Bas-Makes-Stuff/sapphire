@@ -2,7 +2,8 @@
 
 Every AI. One best answer. A desktop app for Windows and Mac.
 
-Sapphire asks several AIs at the same time, checks them against each other and gives you one direct answer.
+ChatGPT, Grok, Nemotron, Kimi, Gemini, GLM, Claude and DeepSeek in one place.
+Sapphire asks several of them at the same time, checks them against each other and gives you one direct answer.
 Switch on Research and it looks things up first.
 
 **[Website and downloads](https://bas-makes-stuff.github.io/sapphire/)**
@@ -10,7 +11,7 @@ Switch on Research and it looks things up first.
 ## First start
 
 1. Open `Sapphire-Setup.exe` on Windows, or the `.dmg` file on a Mac.
-2. Sapphire asks your name, your favorite color, dark or light, and who should answer. There is no account and no password.
+2. Sapph, the gem, asks your name, your favorite color, dark or light, and who should answer, and shows you around. There is no account and no password.
 3. Ask something.
 
 The app isn't signed with a paid certificate yet, so both systems warn you the first time.
@@ -20,38 +21,39 @@ Windows: **More info > Run anyway**. Mac: **System Settings > Privacy & Security
 
 | Service | Cost | Good to know |
 | --- | --- | --- |
-| Free AIs through Kilo | Free, no account | One shared limit. Their makers may keep what you write and learn from it |
-| Qwen through OVHcloud | Free, no account | The backup: one short answer when the others are at their limit |
+| Nemotron through Kilo | Free, no account | A shared limit. Its makers may keep what you write and learn from it |
 | Google Gemini | Free tier, needs a key | Strong free models, reads pictures. Sapphire picks the key up when you copy it |
-| Groq | Free plan, needs a key | Very fast, runs OpenAI's open GPT-OSS models |
-| GLM (Z.ai) | Flash models are free, needs a key | Another opinion for Fusion |
-| OpenRouter | 50 free requests a day | Sign in with your browser, no key to copy. With credit: hundreds more, including Gemini and GPT |
-| OpenAI, Claude, DeepSeek | Paid per use, needs a key | The big models themselves |
+| GLM (Z.ai) | GLM Flash is free, needs a key | Another opinion for Fusion |
+| OpenRouter | 50 free requests a day | Sign in with your browser, no key to copy. GLM and Nemotron are free, the others work with credit |
+| ChatGPT, Claude, Grok, Kimi, DeepSeek | Paid per use, needs a key | The big models themselves |
 | ChatGPT Plus or Pro | Your own plan | OpenAI's official sign-in, still in preview |
-| Ollama | Free | Runs on your own computer |
+| Ollama | Free | Runs the same AIs on your own computer, where they have open models |
 
-Pictures without an account come from Pollinations, or from volunteers of AI Horde, which takes minutes. Free accounts at Cloudflare
-and Pollinations add FLUX.2, Z-Image and more. Google's Nano Banana needs a key with billing turned on, and is free in Google's own Gemini app.
+Other AIs and small models are left out on purpose.
 
-Web searches go to Exa, Tavily or Wikipedia. The free AIs are only used after you turn them on, and Sapphire
-asks for a key at the moment you pick something that needs one. Paid AIs only answer when you pick them yourself.
+Web searches go to Exa, Tavily or Wikipedia. Nemotron is only used after you turn it on, and Sapphire
+asks for a key at the moment you pick something that needs one. AIs that cost money per question answer when you pick them, or in Fusion after you allow it.
 
 ## What it can do
 
 - **Chat** with Fusion, or with one AI you pick, at the effort you set.
-- **Fusion** looks at what your question needs: one AI for a quick question, three for a normal one, up to five for a hard one. Each comes from another company, so one key never pays for everything.
-- **Pictures**: ask for one in a chat, or open **Images** to choose the picture AI and shape. Any language works: a free AI translates the description to English first.
-- **Change a picture**: attach a photo in **Images** and say what should be different.
+- **Fusion** asks the best three AIs you connected, each from another company, and the strongest writes the single best answer. It reads how much your question needs: a greeting takes one free AI, a hard question the best free and small ones. Weak ones sit out when stronger ones can answer. The big ones, such as Claude and ChatGPT, are for Build.
+- **Compare** puts the answers behind a Fusion answer next to each other. Keep the one you like best.
+- **Quick ask**: Ctrl+Shift+Space (Command on a Mac) opens a small Sapphire box over whatever you are doing.
+- **Paid AIs in Fusion**: off until you allow it. Then Build uses the big ones, and a chat one small one at most, for a hard question or when your other AIs are weak or at their limit. A note tells you each time credit may be used, and from which account. Change it in **Settings > Fusion**.
+- **Spending limit**: set an amount a month and Sapphire stops using paid AIs when it is reached. Part of the count is an estimate.
+- **Backup**: all chats, projects and memory in one file, and back again on another computer. Keys are never in it.
+- **Sapph** gives the tour, short tips and shows how things went. Hide it in **Settings > Look**.
+- **Look at a photo**: attach, paste or drop one and ask about it. Sapphire does not make pictures.
 - **GitHub**: connect it in **Settings > Connectors** and open a repository as a project. The AIs look things up in its code, issues and pull requests. Save files back as a pull request or straight to the main branch. Nothing changes on GitHub until you press the button.
 - **Checklists and tables** in the chat that you can tick, edit and sort. An open checklist stays in sight above the message box.
 - **Files next to the chat**: documents, Mermaid diagrams, SVG drawings, tables, pages and React components, with every version and what changed.
 - **Project files**: add PDFs, files, folders, repositories and notes. Only the parts that fit your question go along.
-- **Skills**: saved instructions such as Code review. Type `/` in the message box.
 - **Room in a chat**: the ring at the top right shows how full it is, and one button sums up the start.
-- **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or a free AI. Sapphire keeps no recording.
+- **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or Nemotron. Sapphire keeps no recording.
 - **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
 - **Deep research** reads more sources and writes a report.
-- **Build** makes apps and scripts, shows them running and lets you download the files.
+- **Build** makes apps and scripts with the biggest AIs you have, shows them running and lets you download the files.
 - **Memory** is shared by every AI. Tell one that you use TypeScript and they all know. See, change or delete it in **Settings > Memory**.
 - **Temporary chats** use no memory, learn nothing and are gone when you close them.
 - **Projects** keep chats together, with their own instructions and memory.

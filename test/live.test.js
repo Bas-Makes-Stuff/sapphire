@@ -1,10 +1,10 @@
-// Checklists and tables in the chat, plans, Research off, and pictures to change.
+// Checklists and tables in the chat, plans and Research off.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { app, ask, client, fresh, wait } from './helper.js';
+import { app, ask, client, fresh } from './helper.js';
 import { addRow, addStep, dropRow, dropStep, isBlock, progress, readTable, setCell, setStep, sortRows, steps, swap } from '../public/live.js';
 import { markdown } from '../public/md.js';
-import { PNG, behave, pictures, seen } from './mock.js';
+import { behave, seen } from './mock.js';
 
 const LIST = '- [x] Book the train\n- [ ] Pack\n  - [ ] Passport\n- [ ] Lock up';
 const COSTS = '| Item | Qty | Unit cost | Total |\n|---|---:|---:|---:|\n| Desk | 2 | $150.00 | $300.00 |\n| Chair | 4 | $1,200.50 | $4,802.00 |\n| **Total** | 6 | | **$5,102.00** |';
@@ -88,54 +88,8 @@ test('what is going to happen is told first, and Research only happens when aske
   assert.deepEqual((await c('PATCH', '/api/prefs', { research: true, recent: ['a:b'], web: true })).json, { open: 'all', research: true, recent: ['a:b'] });
 });
 
-test('pictures: the best free one by itself, adding your own, and changing one', async () => {
-  const c = await fresh();
-  const url = `data:image/png;base64,${PNG}`;
-  const free = (await c('POST', '/api/images', { prompt: 'a small gem' })).json;
-  assert.equal(pictures.at(-1).by, 'quick');
-  const own = (await c('POST', '/api/images/add', { data: url, prompt: 'from Gemini' })).json;
-  assert.equal(own.prompt, 'from Gemini');
-  assert.equal((await c('POST', '/api/images/add', { data: 'data:image/svg+xml;base64,PHN2Zz4=' })).status, 400);
-  const no = await c('POST', '/api/images', { prompt: 'make it blue', refs: [own.id] });
-  assert.deepEqual([no.status, no.json.need], [409, 'cloudflare'], 'changing needs a picture AI that can');
-
-  const account = 'ab'.repeat(16);
-  assert.equal((await c('PUT', '/api/keys/cloudflare', { key: `${account}:${'t'.repeat(40)}` })).status, 200);
-  assert.equal((await c('POST', '/api/images', { prompt: 'make it blue', refs: [free.id, url] })).status, 200);
-  const cf = pictures.at(-1);
-  assert.equal(cf.by, 'cloudflare');
-  assert.ok(cf.body.includes('name="input_image_0"') && cf.body.includes('name="input_image_1"'));
-
-  // The same from a chat: first a picture, then a change to it, without asking a chat AI.
-  const ev = await ask(c, { text: 'draw a red kite' });
-  seen.length = 0;
-  await ask(c, { chatId: ev[0].data.id, text: 'make the sky purple' });
-  assert.ok(pictures.at(-1).body.includes('name="input_image_0"'));
-  assert.equal(seen.length, 0);
-});
-
-test('Nano Banana gets the photo, and says so when Google wants billing', async () => {
-  const c = await fresh();
-  await c('PUT', '/api/keys/google', { key: 'test-key-1234' });
-  await c('PATCH', '/api/prefs', { imageModel: 'google:gemini-nano-banana-3' });
-  const ev = await ask(c, { text: 'change the background of this photo to a beach', images: [`data:image/png;base64,${PNG}`] });
-  const sent = pictures.at(-1);
-  assert.equal(sent.model, 'gemini-nano-banana-3');
-  assert.deepEqual(sent.input.map((x) => x.type), ['text', 'image']);
-  assert.equal(sent.response_format.aspect_ratio, undefined, 'a changed photo keeps its shape');
-  assert.equal(ev.at(-1).data.pictures.length, 1);
-  behave.down.add('banana');
-  const no = await c('POST', '/api/images', { prompt: 'a boat', model: 'google:gemini-nano-banana-3' });
-  assert.deepEqual([no.status, no.json.need], [402, 'google-billing']);
-  await wait(700);
-  const other = (await ask(c, { text: 'draw a boat' })).at(-1).data;
-  behave.down.clear();
-  assert.equal(other.need, 'google-billing');
-  assert.equal(other.pictures.length, 1, 'a free one made it');
-});
-
 test('only the window may use all this', async () => {
   await fresh();
-  for (const at of ['images/add', 'images/improve', 'github/open']) assert.equal((await fetch(`${app.url}/api/${at}`, { method: 'POST', headers: { Origin: app.url, 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
+  for (const at of ['ask', 'github/open', 'backup', 'quick']) assert.equal((await fetch(`${app.url}/api/${at}`, { method: 'POST', headers: { Origin: app.url, 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
   assert.ok(await client());
 });

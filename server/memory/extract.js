@@ -32,15 +32,13 @@ export function lasting(message) {
 const prompt = (asked) => `Extract lasting facts or preferences about the user from their message, for later chats. Reply with JSON only: {"save":[{"content":"short standalone fact","category":"preference|fact|project|constraint","replaces":null}]}
 Skip questions, one-off tasks and guesses.${asked ? '' : ' Skip health, money, religion and other sensitive details.'} If it changes or refines a known item, put its number in "replaces" and write the full new fact. Already known or nothing lasting: {"save":[]}. Use the user's language.`;
 
-/** The request for one model, small enough for the ones that take only a short text. */
-function request(found, known, limit = 6000) {
+/** The request, with only as many known items as fit. */
+function request(found, known) {
   const system = prompt(found.asked);
-  let room = limit - system.length - 60;
-  const text = found.text.slice(0, Math.min(found.text.length, Math.floor(room * 0.6)));
-  room -= text.length;
+  let room = 6000 - system.length;
   const shown = [];
   for (const { m } of rank(known, found.text)) { const line = `${m.id}. ${m.content}`; if ((room -= line.length + 1) < 0) break; shown.push(line); }
-  return [{ role: 'system', content: system }, { role: 'user', content: `Known:\n${shown.join('\n') || 'nothing yet'}\n\nMessage:\n${text}` }];
+  return [{ role: 'system', content: system }, { role: 'user', content: `Known:\n${shown.join('\n') || 'nothing yet'}\n\nMessage:\n${found.text}` }];
 }
 
 /** Reads a model's reply. Anything that isn't backed by the user's own words is dropped. */
@@ -68,7 +66,7 @@ export async function learn({ userId, message, source, models }) {
   let facts = null;
   for (const x of (await models()).slice(0, 2)) {
     try {
-      facts = readFacts(await runOne(userId, x, request(found, known, x.tiny ? x.tiny - 40 : undefined), { effort: 'quick', signal: AbortSignal.timeout(25e3) }), found, known);
+      facts = readFacts(await runOne(userId, x, request(found, known), { effort: 'low', signal: AbortSignal.timeout(25e3) }), found, known);
       if (facts) break;
     } catch { /* the next one gets a try */ }
   }

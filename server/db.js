@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS images(
 CREATE TABLE IF NOT EXISTS usage(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, provider TEXT NOT NULL,
   count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, day, provider));
+CREATE TABLE IF NOT EXISTS spending(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, month TEXT NOT NULL, provider TEXT NOT NULL,
+  cost REAL NOT NULL, guessed REAL NOT NULL, PRIMARY KEY(user_id, month, provider));
 CREATE TABLE IF NOT EXISTS memories(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   content TEXT NOT NULL, category TEXT NOT NULL CHECK(category IN ('preference', 'fact', 'project', 'constraint')),
@@ -40,18 +43,17 @@ CREATE INDEX IF NOT EXISTS chats_user ON chats(user_id, updated);
 CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS images_user ON images(user_id, created);
 `);
+const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
 // Libraries made before 1.1 have no projects yet. Deleting a project keeps its chats.
-if (!db.prepare('PRAGMA table_info(chats)').all().some((c) => c.name === 'project_id')) db.exec('ALTER TABLE chats ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL');
+if (!has('chats', 'project_id')) db.exec('ALTER TABLE chats ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL');
 db.exec('CREATE INDEX IF NOT EXISTS chats_project ON chats(project_id)');
 // Since 1.2: temporary chats. They never outlive the time Sapphire was open.
-if (!db.prepare('PRAGMA table_info(chats)').all().some((c) => c.name === 'temporary')) db.exec('ALTER TABLE chats ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
+if (!has('chats', 'temporary')) db.exec('ALTER TABLE chats ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
 db.exec('DELETE FROM chats WHERE temporary=1');
-// Since 1.4: pictures made in a temporary chat, removed by images.js.
-if (!db.prepare('PRAGMA table_info(images)').all().some((c) => c.name === 'temporary')) db.exec('ALTER TABLE images ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
+// Pictures were made from 1.0 to 1.6. They still show in old chats. Those of temporary chats are removed by pictures.js.
+if (!has('images', 'temporary')) db.exec('ALTER TABLE images ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0');
 
-const has = (table, column) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column);
-
-/* Since 1.5: every version of a file, the summary of a compacted chat, how much text a chat took, what a project knows, and skills. */
+/* Since 1.5: every version of a file, the summary of a compacted chat, how much text a chat took, and what a project knows. */
 if (!has('versions', 'n')) {
   db.exec(`CREATE TABLE versions(
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, path TEXT NOT NULL, n INTEGER NOT NULL, content TEXT,
@@ -63,7 +65,6 @@ for (const [name, type] of [['summary', "TEXT NOT NULL DEFAULT ''"], ['summary_t
 }
 for (const c of ['repo', 'repo_sha']) if (!has('projects', c)) db.exec(`ALTER TABLE projects ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
 if (!has('chats', 'repo')) db.exec("ALTER TABLE chats ADD COLUMN repo TEXT NOT NULL DEFAULT ''");
-if (!has('users', 'skills')) db.exec('ALTER TABLE users ADD COLUMN skills INTEGER NOT NULL DEFAULT 0');
 db.exec(`
 CREATE TABLE IF NOT EXISTS knowledge(
   id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL,
@@ -75,9 +76,15 @@ CREATE INDEX IF NOT EXISTS knowledge_project ON knowledge(project_id);
 CREATE INDEX IF NOT EXISTS passages_knowledge ON passages(knowledge_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS passage_words USING fts5(body, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2');
 CREATE TRIGGER IF NOT EXISTS passages_gone AFTER DELETE ON passages BEGIN DELETE FROM passage_words WHERE rowid=old.id; END;
-CREATE TABLE IF NOT EXISTS skills(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
-  name TEXT NOT NULL, prompt TEXT NOT NULL, web INTEGER, model TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+`);
+/* Since 2.0: the model lists of last time, so the app never waits for them at the start. */
+db.exec(`CREATE TABLE IF NOT EXISTS lists(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, provider TEXT NOT NULL, items TEXT NOT NULL, PRIMARY KEY(user_id, provider))`);
+/* Also since 2.0: no more picture making, so its settings and key go. A table with the user's old skills stays as it was, unused. */
+db.exec(`
+DELETE FROM keys WHERE provider='cloudflare';
+UPDATE users SET prefs=json_set(prefs, '$.startMode', 'chat') WHERE json_extract(prefs, '$.startMode')='images';
+UPDATE users SET prefs=json_remove(prefs, '$.imageModel', '$.shape') WHERE json_extract(prefs, '$.imageModel') IS NOT NULL OR json_extract(prefs, '$.shape') IS NOT NULL;
 `);
 
 export function transaction(fn) {
@@ -93,6 +100,9 @@ const prep = (sql) => {
 export const get = (sql, ...a) => prep(sql).get(...a);
 export const all = (sql, ...a) => prep(sql).all(...a);
 export const run = (sql, ...a) => prep(sql).run(...a);
+
+/** The saved settings of a user. */
+export const prefsOf = (userId) => JSON.parse(get('SELECT prefs FROM users WHERE id=?', userId)?.prefs || '{}');
 
 export const today = () => {
   const d = new Date();

@@ -112,6 +112,13 @@ export const passage = (projectId, id) => { const p = get(`SELECT ${FIELDS} FROM
 const tidy = (t) => String(t ?? '').replace(/\0/g, '').replace(/[ \t]+$/gm, '').replace(/\n{4,}/g, '\n\n\n');
 const isBinary = (t) => t.slice(0, 4000).includes('\0') || (t.slice(0, 4000).match(/\ufffd/g) || []).length > 40;
 
+/** Keeps one passage and makes its words easy to find. Gives back its number. */
+export function putPassage(id, label, { file, place, text }) {
+  const row = Number(run('INSERT INTO passages(knowledge_id,file,place,text) VALUES(?,?,?,?)', id, file, place, text).lastInsertRowid);
+  run('INSERT INTO passage_words(rowid,body) VALUES(?,?)', row, fold(`${file || label} ${place}\n${text}`));
+  return row;
+}
+
 /** Adds one thing to a project. `replace` puts it in the place of an older one, for a note that was changed. */
 export function add(projectId, { name, kind, files }, replace) {
   const label = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -127,10 +134,7 @@ export function add(projectId, { name, kind, files }, replace) {
     const id = Number(run('INSERT INTO knowledge(project_id,name,kind,files,chars,body,created) VALUES(?,?,?,?,?,?,?)', projectId, label, kind, clean.length, chars, kind === 'note' ? clean[0].text : null, Date.now()).lastInsertRowid);
     const single = clean.length === 1 && !['folder', 'repo'].includes(kind);
     for (const f of clean) {
-      for (const p of cutUp(f.path || label, f.text)) {
-        const row = run('INSERT INTO passages(knowledge_id,file,place,text) VALUES(?,?,?,?)', id, single ? '' : f.path, p.place, p.text).lastInsertRowid;
-        run('INSERT INTO passage_words(rowid,body) VALUES(?,?)', row, fold(`${single ? label : f.path} ${p.place}\n${p.text}`));
-      }
+      for (const p of cutUp(f.path || label, f.text)) putPassage(id, label, { file: single ? '' : f.path, ...p });
     }
     return { id, name: label, kind, files: clean.length, chars };
   });
@@ -138,7 +142,7 @@ export function add(projectId, { name, kind, files }, replace) {
 
 /* ---------- public repositories ---------- */
 
-export const GITHUB = { url: 'https://codeload.github.com' };
+const GITHUB = { url: 'https://codeload.github.com' };
 const gunzip = promisify(zlib.gunzip);
 
 function* untar(tar) {

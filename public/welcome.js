@@ -1,5 +1,7 @@
 import { h, call, still } from './ui.js';
-import { applyLook } from './app.js';
+import { applyLook, enter } from './app.js';
+import { restoreButton } from './backup.js';
+import { sapphOrGem } from './sapph.js';
 
 /* ---------- colors ---------- */
 
@@ -14,7 +16,7 @@ const WORDS = {
 const NOT_COLORS = new Set('canvas canvastext linktext visitedtext activetext buttonface buttontext buttonborder field fieldtext highlight highlighttext selecteditem selecteditemtext mark marktext graytext accentcolor accentcolortext currentcolor transparent inherit initial unset revert background menu menutext window windowtext windowframe scrollbar infotext infobackground captiontext appworkspace'.split(' '));
 
 /** Finds a color in what someone typed: "purple", "i like dark green", "#12b886". */
-export function colorFrom(text) {
+function colorFrom(text) {
   const t = text.toLowerCase();
   const hex = /#([0-9a-f]{6}|[0-9a-f]{3})\b/.exec(t)?.[1];
   const asPrefs = (v) => (v[0] === '#' ? { accent: 'custom', color: v } : { accent: v });
@@ -53,32 +55,31 @@ export function colorPicker(now, onPick) {
 
 /* ---------- first start ---------- */
 
-/** Text whose words come into focus one after another. */
-const words = (text) => text.split(' ').flatMap((w, i) => [h('span.word', { style: `animation-delay:${i * 75}ms` }, w), ' ']);
-
 /** The setup that greets a new user. `had` fills it in again when it is run later from Settings. */
 export function welcome(done, had) {
   const old = had?.prefs || {};
   const me = { name: had?.name || '', prefs: { theme: old.theme || 'dark', accent: old.accent || 'amethyst', ...(old.color ? { color: old.color } : {}), ...(['all', 'off'].includes(old.open) ? { open: old.open } : {}) } };
   const look = () => applyLook({ ...old, ...me.prefs });
   const holder = h('div.wel-step');
+  const gem = h('div.wel-gem');
   const dots = h('div.wel-dots', { 'aria-hidden': 'true' });
   const back = h('button.btn.small.wel-back', { type: 'button', onclick: () => go(at - 1) }, 'Back');
-  const root = h('main.wel', h('div.wel-sky', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), h('img.wel-gem', { src: '/icon-512.png', alt: '' }), holder, dots, back);
+  const root = h('main.wel', h('div.wel-sky', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), gem, holder, dots, back);
   let at = 0;
   let turn = 0;
 
   const next = (label, props = {}) => h('button.btn.main.wel-next', { type: 'submit', ...props }, label);
-  const page = (title, text, onNext, ...kids) => h('form.wel-page', { novalidate: true, onsubmit: (e) => { e.preventDefault(); onNext(); } }, h('h1', words(title)), text && h('p.wel-text', text), kids);
+  const page = (title, text, onNext, ...kids) => h('form.wel-page', { novalidate: true, onsubmit: (e) => { e.preventDefault(); onNext(); } }, h('h1', title), text && h('p.wel-text', text), kids);
 
   const PAGES = [
-    () => page("Hello. I'm Sapphire.", 'I ask several AIs at once and give you the one best answer.', () => go(1), next("Let's get started")),
+    () => page("Hi, I'm Sapph.", 'Welcome to Sapphire. I ask several AIs at once and give you the one best answer.', () => go(1), next("Let's get started"),
+      had ? null : h('p.hint', 'Coming from another computer? ', restoreButton('Restore a backup', enter, 'link'))),
     () => {
       const ok = next('Continue', { disabled: !me.name.trim() });
       const box = h('input.wel-name', { 'aria-label': 'Your name', placeholder: 'Your name', maxlength: 60, autocomplete: 'off', spellcheck: 'false', value: me.name, oninput: () => { me.name = box.value; ok.disabled = !box.value.trim(); } });
       return page("What's your name?", null, () => { me.name = me.name.trim(); if (me.name) go(2); }, box, ok);
     },
-    () => page(`Nice to meet you, ${me.name}. What's your favorite color?`, 'Everything takes on your color.', () => go(3), colorPicker(me.prefs, (p) => { me.prefs = { theme: me.prefs.theme, ...(me.prefs.open ? { open: me.prefs.open } : {}), ...p }; look(); }), next('Continue')),
+    () => page(`Nice to meet you, ${me.name}. What's your favorite color?`, 'The whole app takes it on. I stay blue.', () => go(3), colorPicker(me.prefs, (p) => { me.prefs = { theme: me.prefs.theme, ...(me.prefs.open ? { open: me.prefs.open } : {}), ...p }; look(); }), next('Continue')),
     () => {
       const cards = h('div.wel-themes', { role: 'group', 'aria-label': 'Theme' });
       const draw = () => { for (const b of cards.children) b.setAttribute('aria-pressed', String(b.dataset.id === me.prefs.theme)); };
@@ -91,7 +92,7 @@ export function welcome(done, had) {
       const ok = next('Continue', { disabled: !me.prefs.open });
       const draw = () => { for (const b of cards.children) b.setAttribute('aria-pressed', String(b.dataset.id === me.prefs.open)); ok.disabled = !me.prefs.open; };
       const card = (id, title, text) => h('button', { type: 'button', 'data-id': id, onclick: () => { me.prefs.open = id; draw(); } }, h('b', title), h('span', text));
-      cards.append(card('all', 'The free AIs', 'Works right away, without an account. Their makers may keep what you write and learn from it, so leave private things out.'),
+      cards.append(card('all', 'Nemotron, for free', 'Works right away, without an account. NVIDIA may keep what you write and learn from it, so leave private things out.'),
         card('off', 'My own AIs', 'Your ChatGPT plan, a key, or an AI that runs on this computer. Sapphire asks when it needs one.'));
       draw();
       return page('Who should answer?', 'You can change this any time. Web searches go to a search service.', () => go(5), cards, ok);
@@ -100,7 +101,7 @@ export function welcome(done, had) {
       const err = h('p.error', { role: 'alert', hidden: true });
       const ok = next('Open Sapphire');
       const fail = (x) => { root.classList.remove('leave'); err.textContent = x.message; err.hidden = false; ok.disabled = false; };
-      return page(`You're all set, ${me.name}.`, had ? 'Your new setup is ready.' : 'Ask me anything.', async () => {
+      return page(`You're all set, ${me.name}.`, 'I will show you around in four short stops. You can skip that.', async () => {
         ok.disabled = true;
         err.hidden = true;
         try {
@@ -116,6 +117,7 @@ export function welcome(done, had) {
     const mine = ++turn;
     at = n;
     root.dataset.step = String(n);
+    gem.replaceChildren(sapphOrGem(n === PAGES.length - 1 ? 'happy' : 'calm'));
     back.classList.toggle('hide', !n);
     back.inert = !n;
     dots.replaceChildren(...PAGES.map((_, i) => h(`i${i === n ? '.on' : i < n ? '.past' : ''}`)));

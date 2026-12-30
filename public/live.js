@@ -62,7 +62,7 @@ export function readTable(raw) {
   return { head: names, rule, rows: rows.map((r) => { const c = cells(r); return names.map((_, i) => c[i] || ''); }) };
 }
 const line = (r) => `| ${r.map((c) => c.replace(/\s*\n\s*/g, ' ').trim().replace(/\|/g, '\\|')).join(' | ')} |`;
-export const writeTable = (t) => [line(t.head), t.rule, ...t.rows.map(line)].join('\n');
+const writeTable = (t) => [line(t.head), t.rule, ...t.rows.map(line)].join('\n');
 
 /** The number in a cell, with how it was written, so a new one can look the same. */
 function numberIn(cell) {

@@ -1,11 +1,12 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, Menu, Tray, globalShortcut, screen, shell, dialog, session, systemPreferences } from 'electron';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mac = process.platform === 'darwin';
 let win;
+let box; // the small window of Quick ask
 let tray;
 let quitting = false; // really stopping, not just closing the window
 let home;
@@ -21,22 +22,14 @@ else {
   app.whenReady().then(launch).catch((e) => { dialog.showErrorBox("Sapphire couldn't start", String(e?.message || e)); app.quit(); });
 }
 
-/** A picture that fits in a square of `most` pixels, for picture AIs that only take small ones. */
-function shrink(bytes, most) {
-  const img = nativeImage.createFromBuffer(bytes);
-  const { width, height } = img.getSize();
-  if (!width || Math.max(width, height) <= most) return null;
-  return img.resize({ ...(width >= height ? { width: most } : { height: most }), quality: 'best' }).toJPEG(92);
-}
-
 async function launch() {
   // The name, chats and encrypted keys live in the user's own app folder.
   process.env.SAPPHIRE_DATA ||= path.join(app.getPath('userData'), 'library');
   const { start } = await import('../server/index.js');
   const { installOnClose } = await import('../server/updates.js');
   const { getSetup, saveSetup } = await import('../server/config.js');
-  const served = await start(0, { shrink, ...(app.isPackaged ? { install } : {}) });
-  app.on('will-quit', () => { if (!installing && !shuttingDown) installOnClose(); });
+  const served = await start(0, { quick, ...(app.isPackaged ? { install } : {}) });
+  app.on('will-quit', () => { globalShortcut.unregisterAll(); if (!installing && !shuttingDown) installOnClose(); });
   home = served.url;
   door = served.open;
 
@@ -62,7 +55,7 @@ async function launch() {
   if (mac) return; // closed windows stay in the Dock there
   tray = new Tray(path.join(here, '../public/sapphire.ico'));
   tray.setToolTip('Sapphire');
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Sapphire', click: show }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
+  trayMenu();
   tray.on('click', show);
   // Said once, so nobody wonders where Sapphire went.
   win.on('hide', () => {
@@ -70,6 +63,60 @@ async function launch() {
     saveSetup({ trayTold: true });
     tray.displayBalloon({ title: 'Sapphire is still running', content: 'Click the gem next to the clock to open it. Right-click it to quit.' });
   });
+}
+
+/** Quit only works from here on Windows, because closing the window keeps Sapphire running. */
+function trayMenu() {
+  tray?.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Sapphire', click: show }, ...(asking.on ? [{ label: 'Quick ask', accelerator: asking.works ? SHORTCUT : undefined, click: openBox }] : []),
+    { type: 'separator' }, { label: 'Quit', click: () => app.quit() },
+  ]));
+}
+
+/* ---------- Quick ask ---------- */
+
+const SHORTCUT = 'CommandOrControl+Shift+Space';
+const asking = { on: false, works: false };
+/** What the server uses to switch Quick ask on and off, and to move between its box and the big window. */
+const quick = {
+  set(on) {
+    if (on === asking.on) return;
+    globalShortcut.unregister(SHORTCUT);
+    asking.on = on;
+    // Another program may have the same shortcut already.
+    asking.works = on && globalShortcut.register(SHORTCUT, () => { if (box?.isVisible()) box.hide(); else openBox(); });
+    if (!on) box?.hide();
+    trayMenu();
+  },
+  state: () => ({ ...asking, keys: `${mac ? 'Command' : 'Ctrl'}+Shift+Space` }),
+  hide: () => box?.hide(),
+  open(chat) {
+    box?.hide();
+    show();
+    const go = () => win.webContents.executeJavaScript(`location.hash = 'chat=${Number(chat)}'`).catch(() => {});
+    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go); else go();
+  },
+};
+/** Shows the box in the upper part of the screen the mouse is on. */
+function openBox() {
+  if (!home || !win) return;
+  const { x, y, width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const wide = Math.min(660, width - 40);
+  const place = () => box.setPosition(Math.round(x + (width - wide) / 2), Math.round(y + height * 0.2));
+  if (box) { place(); box.show(); return; }
+  box = new BrowserWindow({
+    width: wide, height: 76, show: false, frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true, title: 'Quick ask', backgroundColor: '#1a1230',
+    webPreferences: { ...SAFE, enablePreferredSizeMode: true },
+  });
+  box.setAlwaysOnTop(true, 'pop-up-menu');
+  if (mac) box.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  // The window is as tall as what is in it.
+  box.webContents.on('preferred-size-changed', (_e, size) => { if (size.height > 0) box.setContentSize(wide, Math.min(Math.max(size.height, 64), 620)); });
+  box.on('close', (e) => { if (!quitting && !shuttingDown) { e.preventDefault(); box.hide(); } });
+  box.on('closed', () => { box = null; });
+  box.once('ready-to-show', () => { place(); box.show(); });
+  stayInside(box);
+  box.loadURL(`${home}/quick.html`);
 }
 
 let installing = false;
@@ -98,11 +145,18 @@ function show() {
   win.focus();
 }
 
+const SAFE = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true };
+/** Links open in the normal browser. A window of the app itself never leaves Sapphire. */
+function stayInside(w) {
+  w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== home) e.preventDefault(); });
+}
+
 function open() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
     backgroundColor: '#0e0919', autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
+    webPreferences: SAFE,
   });
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { win = null; });
@@ -110,9 +164,7 @@ function open() {
   win.on('session-end', () => { shuttingDown = true; });
   // Closing puts Sapphire away. An answer that is being written goes on.
   win.on('close', (e) => { if (!quitting && !shuttingDown) { e.preventDefault(); win.hide(); } });
-  // Links open in the normal browser. The app window itself never leaves Sapphire.
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== home) e.preventDefault(); });
+  stayInside(win);
   win.loadURL(door);
 }
 

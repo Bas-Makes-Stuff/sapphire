@@ -12,6 +12,8 @@ const LIBS = [
   ['react-dom', '18.3.1', { 'umd/react-dom.production.min.js': 'react-dom.js' }],
   ['@babel/standalone', '8.1.9', { 'babel.min.js': 'babel.js' }],
   ['pdfjs-dist', '6.5.438', { 'build/pdf.min.mjs': 'pdf.mjs', 'build/pdf.worker.min.mjs': 'pdf.worker.mjs' }],
+  ['@fontsource-variable/bricolage-grotesque', '6.0.2', { 'files/bricolage-grotesque-latin-wght-normal.woff2': 'bricolage-grotesque-latin-wght-normal.woff2', 'files/bricolage-grotesque-latin-ext-wght-normal.woff2': 'bricolage-grotesque-latin-ext-wght-normal.woff2' }],
+  ['@fontsource-variable/figtree', '6.0.0', { 'files/figtree-latin-wght-normal.woff2': 'figtree-latin-wght-normal.woff2', 'files/figtree-latin-wght-italic.woff2': 'figtree-latin-wght-italic.woff2', 'files/figtree-latin-ext-wght-normal.woff2': 'figtree-latin-ext-wght-normal.woff2' }],
 ];
 
 function* entries(tar) {
@@ -39,7 +41,7 @@ for (const [name, version, files] of LIBS) {
     if (/^LICENSE(\.\w+)?$/i.test(file)) license = body.toString('utf8').trim();
     if (!files[file]) continue;
     // The maps these comments point to are not included.
-    fs.writeFileSync(path.join(OUT, files[file]), body.toString('utf8').replace(/\n?\/\/# sourceMappingURL=\S+\s*$/, '\n'));
+    fs.writeFileSync(path.join(OUT, files[file]), file.endsWith('.woff2') ? body : body.toString('utf8').replace(/\n?\/\/# sourceMappingURL=\S+\s*$/, '\n'));
     found.add(file);
   }
   for (const f of Object.keys(files)) if (!found.has(f)) throw new Error(`${name}: ${f} is not in the package.`);

@@ -130,7 +130,7 @@ export function enliven(el, m, blocks) {
     const change = (raw) => edit(m, blocks, b, raw);
     const find = (key) => cardOf(m, i)?.querySelector(`[data-key="${key}"]`);
     const kids = b.kind === 'list' ? checklist(box, m, b, i, change)
-      : [m.live || !m.id ? b.title && h('header', h('b', bare(b.title))) : h('header', h('b', bare(b.title || '')), fillTable(box, b, i, change, find)), box];
+      : [m.live || !m.id ? b.title && h('header', h('b', bare(b.title))) : h('header', h('b', bare(b.title || 'Table')), fillTable(box, b, i, change, find)), box];
     spot.replaceWith(h(`section.card.${b.kind}-card`, { 'data-card': `${m.id}-${i}`, 'aria-label': bare(b.title || (b.kind === 'list' ? 'Checklist' : 'Table')) }, kids));
   });
 }

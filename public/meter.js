@@ -1,11 +1,10 @@
 /* How much of a chat still goes along with a question, how much it took so far, and making it smaller. */
-import { h, icon, call, toast, pop, closePop, spin } from './ui.js';
+import { h, icon, call, about, toast, pop, closePop, spin } from './ui.js';
 import { S, openChat, dockNote, drawTop } from './app.js';
 import { openSettings } from './settings.js';
 import { markdown } from './md.js';
 
 export const short = (n) => (n < 1000 ? String(Math.round(n)) : n < 1e4 ? `${(n / 1000).toFixed(1)}k` : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`);
-const money = (n) => `$${n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`;
 const now = () => (S.ctx?.id === S.chat?.id ? S.ctx : null);
 const part = (c) => Math.min(1, c.size / c.room);
 let working = null;
@@ -29,7 +28,7 @@ const NAMES = { rules: 'Rules every AI gets', messages: 'Messages', summary: 'Su
 function details(c) {
   const total = Object.values(c.parts).reduce((a, b) => a + b, 0);
   const rows = Object.entries(NAMES).filter(([k]) => c.parts[k] > 0).sort((a, b) => c.parts[b[0]] - c.parts[a[0]]);
-  const spent = (x) => [`${short(x.sent)} sent`, `${short(x.got)} received`, x.cost > 0 && money(x.cost)].filter(Boolean).join(', ');
+  const spent = (x) => [`${short(x.sent)} sent`, `${short(x.got)} received`, x.cost > 0 && about(x.cost)].filter(Boolean).join(', ');
   const saver = c.room < 60000;
   return h('div.meter-box', { role: 'dialog', 'aria-label': 'Room in this chat' },
     h('div.meter-head', h('b', 'Messages that go along'), h('span', `${short(Math.min(c.size, c.room) / 4)} of ${short(c.room / 4)} tokens`)), h('div.meter-bar', h('i', { style: `width:${part(c) * 100}%` })),

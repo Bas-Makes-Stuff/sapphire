@@ -1,23 +1,31 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { OLLAMA_URL, BUILD, decrypt } from './config.js';
 import { tokens, tokensOf } from './tokens.js';
-import { all, get, countUse } from './db.js';
+import { all, get, run, countUse, prefsOf } from './db.js';
 import { ProviderError } from './errors.js';
+import { addSpend, isPaid, limitText, overLimit, worthOf } from './spend.js';
 import { sse, chatgptModels, chatgptStream, claudePlanStream } from './plans.js';
 
 /* Model facts were read from each provider's own docs in December 2026.
    `free: true` means the provider itself offers the model at no cost. */
 const LMH = ['low', 'medium', 'high'];
 const FULL = [...LMH, 'xhigh', 'max'];
+const LEVELS = ['minimal', ...FULL];
+
+/* The eight AIs Sapphire works with. Whatever else a service offers is left out, and so are their small models. */
+const FAMILIES = { chatgpt: /^gpt-(?!oss)/, grok: /^grok/, nemotron: /^nemotron/, kimi: /^kimi/, gemini: /^gemini/, glm: /^glm/, claude: /^(claude|opus|sonnet|fable)/, deepseek: /^deepseek/ };
+const SMALL = /\b(lite|nano|mini|lightning|luna|haiku|air|small|instant)\b/;
+/** The model without its maker and price tag. */
+const bare = (model) => model.split('/').pop().replace(/:[\w.-]+$/, '');
+const familyOf = (model) => Object.keys(FAMILIES).find((f) => FAMILIES[f].test(bare(model)));
+const inLineup = (model) => Boolean(familyOf(model)) && !SMALL.test(bare(model));
+const versionOf = (model) => Number(/\d+(\.\d+)?/.exec(bare(model))?.[0]);
 
 export const PROVIDERS = {
   kilo: {
-    name: 'Free AIs (Kilo)', plan: 'open', base: 'https://api.kilo.ai/api/gateway',
-    note: 'Nemotron, Particle-1, Beam and others. Their makers may keep what you write and learn from it.',
+    name: 'Nemotron (Kilo)', plan: 'open', base: 'https://api.kilo.ai/api/gateway',
+    note: 'Nemotron from NVIDIA. It may keep what you write and learn from it.',
   },
-  // Steps in when the free AIs reach their limit, and does the small jobs. Without an account it takes
-  // two questions a minute of at most 1,000 characters. OVHcloud doesn't store them.
-  ovh: { name: 'Backup AI (Qwen)', plan: 'open', hidden: true, base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1' },
   chatgpt: {
     name: 'ChatGPT plan', plan: 'plan',
     note: "Sign in with ChatGPT, no key. Needs Plus or Pro, because OpenAI doesn't let free accounts be used in other apps.",
@@ -30,17 +38,13 @@ export const PROVIDERS = {
     name: 'Google Gemini', plan: 'free', keyUrl: 'https://aistudio.google.com/apikey', base: 'https://generativelanguage.googleapis.com/v1beta/openai',
     note: 'Strong free models. Google may learn from free chats.',
   },
-  groq: {
-    name: 'Groq', plan: 'free', keyUrl: 'https://console.groq.com/keys', base: 'https://api.groq.com/openai/v1',
-    note: "Very fast. Runs OpenAI's open models.",
-  },
   zai: {
     name: 'GLM (Z.ai)', plan: 'free', keyUrl: 'https://z.ai/manage-apikey/apikey-list', base: 'https://api.z.ai/api/paas/v4',
-    note: 'The Flash models are free, the bigger ones need credit.',
+    note: 'GLM 4.7 Flash is free, the bigger ones need credit.',
   },
   openrouter: {
     name: 'OpenRouter', plan: 'free', keyUrl: 'https://openrouter.ai/settings/keys', base: 'https://openrouter.ai/api/v1',
-    note: 'One sign-in, no key to paste. 50 free requests a day, and hundreds of paid AIs with credit, Gemini and GPT too.',
+    note: 'One sign-in, no key to paste. 50 free requests a day for GLM and Nemotron, and all eight AIs with credit.',
   },
   openai: {
     name: 'OpenAI (ChatGPT)', plan: 'paid', keyUrl: 'https://platform.openai.com/api-keys', base: 'https://api.openai.com/v1',
@@ -50,6 +54,14 @@ export const PROVIDERS = {
     name: 'Anthropic (Claude)', plan: 'paid', keyUrl: 'https://platform.claude.com/settings/keys',
     app: 'https://claude.ai/new', note: "Pay per use. Claude's free plan only works in Claude.",
   },
+  xai: {
+    name: 'Grok (xAI)', plan: 'paid', keyUrl: 'https://console.x.ai/', base: 'https://api.grok.com/v1',
+    app: 'https://grok.com/', note: "Pay per use. Grok's free plan only works in Grok.",
+  },
+  kimi: {
+    name: 'Kimi (Moonshot)', plan: 'paid', keyUrl: 'https://platform.kimi.ai/console/api-keys', base: 'https://api.moonshot.ai/v1',
+    app: 'https://www.kimi.com/', note: "Pay per use. Kimi's free plan only works in Kimi.",
+  },
   deepseek: {
     name: 'DeepSeek', plan: 'paid', keyUrl: 'https://platform.deepseek.com/api_keys', base: 'https://api.deepseek.com',
     app: 'https://chat.deepseek.com/', note: 'Pay per use, with low prices.',
@@ -58,17 +70,13 @@ export const PROVIDERS = {
     name: 'Ollama (this computer)', plan: 'local', keyUrl: 'https://ollama.com/download', base: `${OLLAMA_URL}/v1`,
     note: 'Runs on this computer. Private and unlimited.',
   },
+  groq: {
+    name: 'Groq dictation', plan: 'free', kind: 'voice', keyUrl: 'https://console.groq.com/keys', base: 'https://api.groq.com/openai/v1',
+    note: 'Turns speech into text quickly. Dictation works without it.',
+  },
   tavily: {
     name: 'Tavily web search', plan: 'free', kind: 'search', keyUrl: 'https://app.tavily.com', base: 'https://api.tavily.com',
     note: 'Search works without it. A free key gives you 1,000 more a month.',
-  },
-  pollinations: {
-    name: 'Pollinations images', plan: 'free', kind: 'image', keyUrl: 'https://enter.pollinations.ai/keys', base: 'https://gen.pollinations.ai',
-    note: 'Pictures work without it. A key gives you Z-Image, MAI and FLUX from your free Quest balance.',
-  },
-  cloudflare: {
-    name: 'Cloudflare images', plan: 'free', kind: 'image', keyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai', base: 'https://api.cloudflare.com/client/v4',
-    note: 'FLUX.2, about 95 pictures a day free. Needs a free Cloudflare account.',
   },
   github: {
     name: 'GitHub', plan: 'free', kind: 'code', base: 'https://api.github.com',
@@ -81,65 +89,54 @@ export const PROVIDERS = {
 /** Anthropic has to approve apps for other people that run Claude Code, so public copies don't offer it. */
 export const offered = (id) => id !== 'claudeplan' || !BUILD.public;
 
-const m = (provider, model, name, rank, extra = {}) => ({ id: `${provider}:${model}`, provider, model, name, rank, free: false, vision: false, efforts: [], ...extra });
+const m = (provider, model, name, rank, extra = {}) => ({ id: `${provider}:${model}`, provider, model, name, rank, family: familyOf(model), free: false, vision: false, efforts: [], ...extra });
 const CATALOG = [
-
   m('kilo', 'nvidia/nemotron-3.5-super-vl:free', 'Nemotron 3.5 Super', 78, { free: true, open: true, vision: true, efforts: LMH }),
-  m('kilo', 'particle-ai/particle-1:free', 'Particle-1', 79, { free: true, open: true, vision: true, efforts: LMH }),
-  m('kilo', 'prime-intellect/intellect-4:free', 'INTELLECT-4', 62, { free: true, open: true, efforts: LMH }),
-  m('kilo', 'reflection/beam-contributor', 'Beam', 76, { free: true, open: true, efforts: LMH }),
-  m('kilo', 'nvidia/nemotron-3.5-lightning:free', 'Nemotron 3.5 Lightning', 61, { free: true, open: true, efforts: LMH }),
-  m('kilo', 'upstage/solar-mini-4-5-free', 'Solar Mini 4.5', 66, { free: true, open: true }),
-  m('kilo', 'recursive/flint-v1.1:free', 'Flint 1.1', 63, { free: true, open: true }),
-  m('ovh', 'Qwen3.8-27B', 'Qwen 3.8', 10, { free: true, open: true, tiny: 1000, efforts: LMH }),
   m('google', 'gemini-helium', 'Gemini Helium', 96, { free: true, vision: true, efforts: ['minimal', ...LMH, 'xhigh'] }),
   m('google', 'gemini-4-hydrogen', 'Gemini 4 Hydrogen', 95, { free: true, vision: true, efforts: [...LMH, 'xhigh'] }),
   m('google', 'gemini-3.8-flash', 'Gemini 3.8 Flash', 90, { free: true, vision: true, efforts: LMH }),
-  m('google', 'gemini-3.6-flash', 'Gemini 3.6 Flash', 84, { free: true, vision: true, efforts: LMH }),
-  m('google', 'gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite', 70, { free: true, vision: true, efforts: LMH }),
   m('google', 'gemini-4-neon', 'Gemini 4 Neon', 98, { vision: true, efforts: [...LMH, 'xhigh'] }),
   m('google', 'gemini-4-carbon', 'Gemini 4 Carbon', 97, { vision: true, efforts: LMH }),
-  m('groq', 'openai/gpt-oss-120b', 'GPT-OSS 120B', 86, { free: true, efforts: LMH }),
-  m('groq', 'qwen/qwen3.8-27b', 'Qwen 3.8 27B', 80, { free: true }),
-  m('groq', 'openai/gpt-oss-20b', 'GPT-OSS 20B', 68, { free: true, efforts: LMH }),
   m('zai', 'glm-4.7-flash', 'GLM 4.7 Flash', 82, { free: true, efforts: ['low', 'high'] }),
-  m('zai', 'glm-4.5-flash', 'GLM 4.5 Flash', 66, { free: true, efforts: ['low', 'high'] }),
-  m('zai', 'glm-4.6v-flash', 'GLM 4.6V Flash', 65, { free: true, vision: true, efforts: ['low', 'high'] }),
   m('zai', 'glm-5.4', 'GLM 5.4', 93),
   m('zai', 'glm-5.3-flash', 'GLM 5.3 Flash', 85),
   m('openai', 'gpt-6.3-astra', 'GPT-6.3 Astra', 99, { vision: true, efforts: FULL }),
   m('openai', 'gpt-6.2-sol', 'GPT-6.2 Sol', 94, { vision: true, efforts: FULL }),
-  m('openai', 'gpt-6-luna', 'GPT-6 Luna', 83, { vision: true, efforts: FULL }),
   m('anthropic', 'claude-opus-5-6', 'Claude Opus 5.6', 99, { vision: true, efforts: FULL }),
   m('anthropic', 'claude-fable-5-2', 'Claude Fable 5.2', 100, { vision: true, efforts: FULL }),
   m('anthropic', 'claude-sonnet-5-6', 'Claude Sonnet 5.6', 95, { vision: true, efforts: FULL }),
-  m('anthropic', 'claude-haiku-5-5', 'Claude Haiku 5.5', 84, { vision: true, efforts: FULL }),
   // Claude Code picks the newest version behind each of these names.
   m('claudeplan', 'opus', 'Claude Opus', 99, { plan: true, vision: true, efforts: FULL }),
   m('claudeplan', 'sonnet', 'Claude Sonnet', 95, { plan: true, vision: true, efforts: FULL }),
   m('claudeplan', 'fable', 'Claude Fable', 94, { plan: true, vision: true, efforts: FULL }),
-  m('claudeplan', 'haiku', 'Claude Haiku', 84, { plan: true, vision: true, efforts: FULL }),
+  m('xai', 'grok-4.7', 'Grok 4.7', 96, { vision: true, efforts: [...LMH, 'xhigh'] }),
+  m('xai', 'grok-4.6', 'Grok 4.6', 92, { vision: true, efforts: [...LMH, 'xhigh'] }),
+  m('kimi', 'kimi-k3.1-pro', 'Kimi K3.1 Pro', 95, { vision: true, efforts: ['low', 'high', 'max'] }),
+  m('kimi', 'kimi-k3.2-flash', 'Kimi K3.2 Flash', 88, { vision: true, efforts: FULL }),
   m('deepseek', 'deepseek-v4-pro', 'DeepSeek V4 Pro', 93, { efforts: ['low', 'high', 'max'] }),
   m('deepseek', 'deepseek-flash', 'DeepSeek V4.1 Flash', 85, { efforts: ['low', 'high', 'max'] }),
 ];
 
-/* Services add models all the time. Whatever a connected key can use for chatting joins the list by itself.
+/* Services add models all the time. One that is at least as new as the newest above joins the list by itself.
    Only names known to be free count as free, anything else is marked as paid. */
 const FOUND = {
   google: {
-    chat: /^(gemini-|gemma-)/, not: /embedding|image|banana|tts|live|audio|transcri|translate|robotics|omni|veo|lyria|genie|decision|research|computer|antigravity|latest|tuning|customtools|-\d{3}$|-\d\d-\d\d(\d\d)?$|^gemini-2\.5-(flash|pro)$|argon/,
-    make: (id) => ({ free: /^(gemini-[\d.]+-flash(-lite)?(-preview)?|gemma-4-.+)$/.test(id), vision: true, efforts: /^gemini-[3-9]/.test(id) ? LMH : [], rank: /^gemma/.test(id) ? 72 : /lite/.test(id) ? 64 : /flash/.test(id) ? 75 : 88 }),
+    not: /argon|image|banana|tts|live|audio|transcri|translate|robotics|omni|decision|research|computer|latest|tuning|customtools|-\d{3}$|-\d\d-\d\d(\d\d)?$/,
+    make: (id) => (/flash/.test(id) ? { free: true, vision: true, efforts: LMH, rank: 91 } : { vision: true, efforts: LMH, rank: 97 }),
   },
-  groq: { chat: /./, not: /whisper|tts|guard|orpheus|compound|embed|distil|playai/, make: () => ({ free: true, rank: 62 }) },
-  openai: { chat: /^(gpt-\d|o\d)/, not: /image|audio|realtime|tts|transcri|search|codex|instruct|research|pro\b|-\d{4}-\d\d-\d\d$/, make: () => ({ vision: true, rank: 60 }) },
-  deepseek: { chat: /^deepseek/, not: /ocr|embed/, make: () => ({ rank: 70 }) },
+  openai: { not: /image|audio|realtime|tts|transcri|search|codex|instruct|research|cyber|chat|pro\b|-\d{4}-\d\d-\d\d$/, make: () => ({ vision: true, efforts: LMH, rank: 93 }) },
+  xai: { not: /image|video|voice|agent|build|latest|non-reasoning|-\d{4}$/, make: () => ({ vision: true, efforts: LMH, rank: 95 }) },
+  kimi: { not: /code|highspeed|latest|preview/, make: () => ({ vision: true, efforts: ['low', 'high', 'max'], rank: 90 }) },
+  deepseek: { not: /ocr|embed|exp|-\d{4}$/, make: () => ({ rank: 90 }) },
 };
-const SPELL = { gpt: 'GPT', oss: 'OSS', glm: 'GLM', it: '', deepseek: 'DeepSeek' };
-const nameOf = (id) => id.split('/').pop().split('-').map((w) => SPELL[w] ?? (/^\d+b$/.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).filter(Boolean).join(' ');
+const SPELL = { gpt: 'GPT', deepseek: 'DeepSeek' };
+const nameOf = (id) => id.split('-').map((w) => SPELL[w] ?? w[0].toUpperCase() + w.slice(1)).join(' ');
 function discovered(provider, ids) {
-  const f = FOUND[provider];
-  if (!f || !(ids instanceof Set)) return [];
-  return [...ids].filter((id) => f.chat.test(id) && !f.not.test(id) && !CATALOG.some((c) => c.provider === provider && c.model === id)).map((id) => m(provider, id, nameOf(id), 60, f.make(id)));
+  if (!(ids instanceof Set)) return [];
+  const { not, make } = FOUND[provider];
+  const known = CATALOG.filter((c) => c.provider === provider);
+  const newest = Math.max(...known.map((c) => versionOf(c.model) || 0));
+  return [...ids].filter((id) => inLineup(id) && !not.test(id) && versionOf(id) >= newest && !known.some((c) => c.model === id)).map((id) => m(provider, id, nameOf(id), 90, make(id)));
 }
 
 export const keyFor = (userId, provider) => {
@@ -149,20 +146,33 @@ export const keyFor = (userId, provider) => {
 
 /* ---------- live model lists ---------- */
 
-const lists = new Map(); // `${user}:${provider}` -> { at, items }
-export const forgetList = (userId, provider) => lists.delete(`${userId}:${provider}`);
+const lists = new Map(); // `${user}:${provider}` -> { at, items, busy }
+// Lists from last time work right away and are renewed on their first use.
+for (const r of all('SELECT user_id, provider, items FROM lists')) { const x = JSON.parse(r.items); lists.set(`${r.user_id}:${r.provider}`, { at: 0, items: x.names ? new Set(x.names) : x }); }
+export function forgetList(userId, provider) {
+  lists.delete(`${userId}:${provider}`);
+  run('DELETE FROM lists WHERE user_id=? AND provider=?', userId, provider);
+}
 
-/* How good OpenRouter's free models are, on the same scale as the list above. Others start at 60. */
-const FREE_RANKS = {
-  'glm-5.3': 92, 'nemotron-3-ultra-550b-a55b': 81, 'particle-1': 79, 'nemotron-3.5-super-vl': 78, 'gemma-4-31b-it': 77, 'gemma-4-26b-a4b-it': 71,
-  'flint-v1.1': 63, 'intellect-4': 62, 'nemotron-3.5-lightning': 61, 'nemotron-3-nano-omni-30b-a3b-reasoning': 58,
-};
-/** The model without its maker and price tag, so the same one from two services is recognised. */
-export const baseName = (x) => x.model.split('/').pop().replace(/:free$/, '');
-// Not made for talking: tool callers, very small models, half-price batch jobs, and moving aliases of models already listed.
-const NOT_CHAT = /^~|:batch$|toolcall|lfm-3-1\.7b|bodybuilder|decision/;
-
-const userPrefs = (userId) => JSON.parse(get('SELECT prefs FROM users WHERE id=?', userId)?.prefs || '{}');
+/* OpenRouter offers every version of everything. These are the current ones that are made for talking. */
+const NOT_CHAT = /^~|:(?!free$)|-\d{4}$|image|audio|omni|cyber|mythos|legal|argon|exp$|preview|tools|chat|code|agent|latest|flashx|turbo/;
+const OPENROUTER_RANKS = { 'glm-5.3': 92, 'deepseek-v4.1-flash': 85, 'nemotron-3-ultra-550b-a55b': 81 };
+const spelled = (model) => bare(model).replace(/(\d)\.(\d)/g, '$1-$2'); // Claude writes 5-6 where others write 5.6
+const rankOf = (model) => OPENROUTER_RANKS[bare(model)] ?? CATALOG.find((c) => spelled(c.model) === spelled(model))?.rank ?? 70;
+function fromOpenRouter(list) {
+  const talkers = list.filter((x) => inLineup(x.id) && !NOT_CHAT.test(x.id) && (x.architecture?.output_modalities ?? ['text']).includes('text'));
+  const newest = new Map(); // of each family, and of each line in it, such as Opus and Sonnet
+  const lineOf = (id) => id.replace(/\d+(\.\d+)?/, '');
+  for (const { id } of talkers) for (const k of [familyOf(id), lineOf(id)]) newest.set(k, Math.max(newest.get(k) || 0, versionOf(id) || 0));
+  return talkers.filter(({ id }) => !(versionOf(id) < newest.get(lineOf(id)) || versionOf(id) < newest.get(familyOf(id)) - 0.5)).map((x) => {
+    const levels = x.reasoning?.supported_efforts;
+    return m('openrouter', x.id, x.name.replace(/^[^:]+: /, '').replace(/\s*\(free\)$/i, ''), rankOf(x.id), {
+      free: x.id.endsWith(':free'), vision: Boolean(x.architecture?.input_modalities?.includes('image')),
+      efforts: Array.isArray(levels) ? LEVELS.filter((e) => levels.includes(e)) : x.supported_parameters?.includes('reasoning') ? LMH : [],
+      price: x.pricing && [x.pricing.prompt * 1e6 || 0, x.pricing.completion * 1e6 || 0],
+    });
+  }).sort((a, b) => b.free - a.free || b.rank - a.rank);
+}
 
 const authHeaders = (key) => (key ? { Authorization: `Bearer ${key}` } : {});
 
@@ -173,48 +183,48 @@ async function getJson(url, headers = {}, ms = 12e3) {
   return res.json();
 }
 
+/** What a service offers. An older list is given at once while a new one is fetched, so only the very first time waits. */
 async function liveList(userId, provider, key) {
   const id = `${userId}:${provider}`;
-  const hit = lists.get(id);
-  const ttl = provider === 'ollama' ? 15e3 : hit?.items ? 36e5 : 6e4;
-  if (hit && Date.now() - hit.at < ttl) return hit.items;
+  const hit = lists.get(id) || {};
+  const ttl = provider === 'ollama' ? 15e3 : hit.ok ? 36e5 : 6e4;
+  if (Date.now() - hit.at < ttl) return hit.items;
+  lists.set(id, hit);
+  hit.busy ??= fetchList(userId, provider, key).then((items) => {
+    Object.assign(hit, { at: Date.now(), ok: Boolean(items), items: items || (provider === 'ollama' ? null : hit.items ?? null), busy: null });
+    // Disconnected in the meantime, or nothing new to keep.
+    if (items && provider !== 'ollama' && lists.get(id) === hit && get('SELECT 1 FROM users WHERE id=?', userId)) run('INSERT OR REPLACE INTO lists VALUES(?,?,?)', userId, provider, JSON.stringify(items instanceof Set ? { names: [...items] } : items));
+    return hit.items;
+  });
+  return hit.items && provider !== 'ollama' ? hit.items : hit.busy;
+}
+async function fetchList(userId, provider, key) {
   let items = null;
   try {
     if (provider === 'ollama') {
       const j = await getJson(`${OLLAMA_URL}/api/tags`, {}, 900);
-      items = (j.models || []).map((x) => m('ollama', x.name, x.name.replace(/:latest$/, ''), 50, { free: true, local: true, vision: /llava|vision|-vl|gemma[34]/i.test(x.name) }));
+      items = (j.models || []).filter((x) => inLineup(x.name)).map((x) => m('ollama', x.name, x.name.replace(/:latest$/, ''), 50, { free: true, local: true, vision: /vision|-vl/i.test(x.name) }));
     } else if (provider === 'openrouter') {
-      const j = await getJson(`${PROVIDERS.openrouter.base}/models`, authHeaders(key));
-      items = j.data.filter((x) => !NOT_CHAT.test(x.id) && (!x.architecture?.output_modalities || x.architecture.output_modalities.includes('text'))).map((x) => {
-        const free = x.id === 'openrouter/free' || x.id.endsWith(':free');
-        const base = baseName({ model: x.id });
-        const rank = free ? (x.id === 'openrouter/free' ? 57 : FREE_RANKS[base] ?? 60) : CATALOG.find((c) => c.model.split('/').pop() === base)?.rank ?? (x.id.startsWith('openrouter/') ? 85 : 40);
-        const levels = x.reasoning?.supported_efforts;
-        return m('openrouter', x.id, x.name.replace(/\s*\(free\)$/i, ''), rank, {
-          free, vision: Boolean(x.architecture?.input_modalities?.includes('image')),
-          efforts: Array.isArray(levels) ? ['minimal', ...FULL].filter((e) => levels.includes(e)) : x.supported_parameters?.includes('reasoning') ? LMH : [],
-        });
-      }).sort((a, b) => b.free - a.free || b.rank - a.rank);
+      items = fromOpenRouter((await getJson(`${PROVIDERS.openrouter.base}/models`, authHeaders(key))).data);
     } else if (provider === 'kilo') {
       // Only models the service itself marks as free right now.
       items = new Set((await getJson(`${PROVIDERS.kilo.base}/models`, {}, 4e3)).data.filter((x) => x.isFree).map((x) => x.id));
     } else if (provider === 'chatgpt') {
-      items = (await chatgptModels(userId)).map((x, i) => {
+      items = (await chatgptModels(userId)).filter((x) => inLineup(x.model)).map((x, i) => {
         const known = CATALOG.find((c) => c.provider === 'openai' && c.model === x.model);
         return m('chatgpt', x.model, x.name, known?.rank ?? 92 - i, { plan: true, vision: known?.vision ?? true, efforts: known?.efforts ?? LMH });
       });
-    } else if (!['anthropic', 'zai', 'claudeplan', 'ovh'].includes(provider)) {
+    } else if (!['anthropic', 'zai', 'claudeplan'].includes(provider)) {
       const j = await getJson(`${PROVIDERS[provider].base}/models`, authHeaders(key));
       items = new Set(j.data.map((x) => x.id.replace(/^models\//, '')));
     }
-  } catch { items = null; }
-  lists.set(id, { at: Date.now(), items });
+  } catch { return null; }
   return items;
 }
 
-/** AIs that need no account. Their makers may learn from chats, so they are only used once the user agreed. */
+/** What needs no account. Its maker may learn from chats, so it is only used once the user agreed. */
 export function openProviders(userId) {
-  return userPrefs(userId).open === 'all' ? ['kilo', 'ovh'] : [];
+  return prefsOf(userId).open === 'all' ? ['kilo'] : [];
 }
 
 /** Every model this user could pick, with `ready` telling whether it can run now. */
@@ -228,7 +238,8 @@ export async function modelsFor(userId) {
     .map((x) => ({ ...x, ready: keys.has(x.provider) }));
   for (const p of ['chatgpt', 'openrouter', 'ollama']) for (const x of live[p] || []) out.push({ ...x, ready: true });
   for (const p of Object.keys(FOUND)) for (const x of discovered(p, live[p])) out.push({ ...x, ready: true });
-  return out.map((x) => ({ ...x, waitUntil: cooldownOf(userId, x) || undefined }));
+  const over = overLimit(userId);
+  return out.map((x) => ({ ...x, waitUntil: cooldownOf(userId, x) || undefined, spent: (over && isPaid(x)) || undefined }));
 }
 
 /** What OpenRouter says about this account: free requests today and money spent. */
@@ -238,34 +249,13 @@ export async function openrouterUsage(userId) {
   return { used: free?.used, limit: free?.limit, spent: d.usage_monthly, left: d.limit_remaining };
 }
 
-let pictures = { at: 0, items: [] };
-/** OpenRouter's picture models: the newest of each maker that can start from just a description. */
-export async function openrouterImages() {
-  if (Date.now() - pictures.at < 36e5) return pictures.items;
-  try {
-    const makers = new Map();
-    for (const x of (await getJson(`${PROVIDERS.openrouter.base}/images/models`, {}, 5e3)).data) {
-      const maker = x.id.split('/')[0];
-      if (!/vector|edit|remove|panorama/.test(x.id) && x.supported_parameters?.aspect_ratio && !makers.has(maker)) makers.set(maker, { id: `openrouter:${x.id}`, name: x.name.replace(/^[^:]+: /, ''), provider: 'openrouter', note: `${x.name.split(':')[0]}. Uses your OpenRouter credit`, ratios: x.supported_parameters.aspect_ratio.values || [], edits: x.supported_parameters.input_references ? Math.min(x.supported_parameters.input_references.max || 4, 14) : maker === 'google' ? 4 : 0 });
-    }
-    const first = ['google', 'openai', 'black-forest-labs'];
-    pictures = { at: Date.now(), items: [...makers].sort(([a], [b]) => (first.indexOf(a) + 1 || 9) - (first.indexOf(b) + 1 || 9)).map(([, x]) => x).slice(0, 14) };
-  } catch { pictures = { at: Date.now() - 354e4, items: pictures.items }; } // try again in a minute
-  return pictures.items;
-}
-
 /** Checks a key with the provider before it is saved. */
 export async function testKey(provider, key) {
   const p = PROVIDERS[provider];
   if (provider === 'anthropic') {
     try { await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 12e3 }).models.list({ limit: 1 }); } catch (e) { throw anthropicProblem(e); }
   } else if (provider === 'openrouter') await getJson(`${p.base}/key`, authHeaders(key));
-  else if (provider === 'pollinations') await getJson(`${p.base}/account/key`, authHeaders(key));
-  else if (provider === 'cloudflare') {
-    // Two things in one: the account and a token that may use its AIs. Listing them checks both and makes nothing.
-    const [account, token] = key.split(/:(.*)/s);
-    await getJson(`${p.base}/accounts/${account}/ai/models/search?per_page=1`, authHeaders(token));
-  } else if (provider === 'tavily') await getJson(`${p.base}/usage`, authHeaders(key));
+  else if (provider === 'tavily') await getJson(`${p.base}/usage`, authHeaders(key));
   else if (provider === 'zai') {
     // Z.ai documents no key check, so ask the free model for a single token.
     const res = await fetch(`${p.base}/chat/completions`, {
@@ -298,7 +288,7 @@ async function httpProblem(res) {
   const body = await res.text().catch(() => '');
   let msg = '';
   let shared = false;
-  try { const j = JSON.parse(body); const e = Array.isArray(j) ? j[0]?.error : j.error; shared = e?.code === 'PROMOTION_MODEL_LIMIT_REACHED'; msg = e?.message || j.message || j.detail?.error || ''; } catch { /* not JSON */ }
+  try { const j = JSON.parse(body); const e = Array.isArray(j) ? j[0]?.error : j.error; shared = e?.code === 'PROMOTION_MODEL_LIMIT_REACHED'; msg = (typeof e === 'string' ? e : e?.message) || j.message || j.detail?.error || ''; } catch { /* not JSON */ }
   msg = String(msg).slice(0, 240);
   const s = res.status;
   if (s === 429) {
@@ -339,8 +329,7 @@ const toOpenAI = (msgs) => msgs.map((x) => ({
 }));
 
 function effortBody(x, effort) {
-  if (effort === 'off' && x.provider === 'kilo') return { reasoning: { enabled: false } };
-  if (!effort || !x.efforts.includes(effort)) return {};
+  if (!effort) return {};
   if (x.provider === 'openrouter' || x.provider === 'kilo') return { reasoning: { effort } };
   if (x.provider === 'zai') return { thinking: { type: effort === 'low' ? 'disabled' : 'enabled' } };
   return { reasoning_effort: effort };
@@ -348,10 +337,13 @@ function effortBody(x, effort) {
 
 /** What OpenRouter can do beyond the shared format: backups within one request, and the user's choice of hosts. */
 function openrouterBody(userId, x, backups = []) {
-  const p = userPrefs(userId);
+  const p = prefsOf(userId);
   const provider = { ...(p.orPrivate ? { data_collection: 'deny' } : {}), ...(p.orSort && !x.free ? { sort: p.orSort } : {}) };
   return { ...(backups.length ? { model: undefined, models: [x.model, ...backups.map((b) => b.model)] } : {}), ...(Object.keys(provider).length ? { provider } : {}) };
 }
+
+/** Services that only say how many tokens an answer took when asked. The others always do. */
+const COUNTS = ['openai', 'xai', 'kimi', 'deepseek', 'google'];
 
 async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) {
   let res;
@@ -359,7 +351,7 @@ async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) 
     res = await fetch(`${PROVIDERS[x.provider].base}/chat/completions`, {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', ...(key ? authHeaders(key) : {}), ...(x.provider === 'openrouter' ? { 'X-Title': 'Sapphire' } : {}) },
-      body: JSON.stringify({ model: x.model, messages: toOpenAI(msgs), stream: true, ...effortBody(x, effort), ...(x.provider === 'openrouter' ? openrouterBody(userId, x, backups) : {}) }),
+      body: JSON.stringify({ model: x.model, messages: toOpenAI(msgs), stream: true, ...(isPaid(x) && COUNTS.includes(x.provider) ? { stream_options: { include_usage: true } } : {}), ...effortBody(x, effort), ...(x.provider === 'openrouter' ? openrouterBody(userId, x, backups) : {}) }),
     });
   } catch (e) {
     if (signal.aborted) throw e;
@@ -369,10 +361,10 @@ async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) 
   let inThink = false;
   let served;
   for await (const j of sse(res.body)) {
-    if (x.provider === 'openrouter') {
-      if (backups?.length && j.model && !served) yield { served: served = j.model };
-      if (j.usage?.cost > 0) yield { cost: j.usage.cost };
-    }
+    if (backups?.length && j.model && !served) yield { served: served = j.model };
+    const u = j.usage || j.choices?.[0]?.usage;
+    // Some leave the thinking out of the answer's count, but not out of the total.
+    if (u) yield { used: { in: u.prompt_tokens || 0, out: Math.max(u.completion_tokens || 0, (u.total_tokens || 0) - (u.prompt_tokens || 0)) }, cost: x.provider === 'openrouter' && u.cost > 0 ? u.cost : undefined };
     if (j.error) throw new ProviderError(Number(j.error.code) === 429 ? 'limit' : 'down', String(j.error.message || 'The stream broke.').slice(0, 240));
     const d = j.choices?.[0]?.delta;
     if (!d) continue;
@@ -402,12 +394,12 @@ async function* claudeStream(x, key, msgs, effort, signal) {
       return { type: 'image', source: { type: 'base64', media_type: type, data } };
     }), { type: 'text', text: q.content }] : q.content,
   }));
-  // If a safety check declines the request, Anthropic retries it on a fallback model.
-  const fallback = x.model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
   try {
+    // If a safety check declines the request, Anthropic retries it on a fallback model.
     const stream = client.beta.messages.stream({
       model: x.model, max_tokens: 64000, system: system || undefined, messages,
-      thinking: { type: 'adaptive', display: 'summarized' }, ...(effort ? { output_config: { effort } } : {}), ...fallback,
+      thinking: { type: 'adaptive', display: 'summarized' }, ...(effort ? { output_config: { effort } } : {}),
+      betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
     }, { signal });
     for await (const ev of stream) {
       if (ev.type !== 'content_block_delta') continue;
@@ -415,6 +407,8 @@ async function* claudeStream(x, key, msgs, effort, signal) {
       else if (ev.delta.type === 'thinking_delta' && ev.delta.thinking) yield { think: ev.delta.thinking };
     }
     const final = await stream.finalMessage();
+    const u = final.usage;
+    yield { used: { in: u.input_tokens + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), out: u.output_tokens } };
     if (final.stop_reason === 'refusal') throw new ProviderError('refused', 'Claude declined this request.');
   } catch (e) {
     if (signal.aborted || e instanceof ProviderError) throw e;
@@ -425,16 +419,23 @@ async function* claudeStream(x, key, msgs, effort, signal) {
 const IDLE_MS = 90e3;
 const PLAN_IDLE_MS = 300e3; // plan models may think for minutes without sending anything
 
-/** `quick` and `off` are Sapphire's own: think as little as this model can. */
-const effortFor = (x, effort) => (effort === 'off' && x.provider === 'kilo' ? 'off' : ['quick', 'off'].includes(effort) ? (x.efforts.includes('low') ? 'low' : undefined) : x.efforts.includes(effort) ? effort : undefined);
+/** The level this model has that comes closest to the one asked for, the higher one when two are as close. */
+function effortFor(x, effort) {
+  const at = (e) => LEVELS.indexOf(e);
+  return effort && [...x.efforts].sort((a, b) => Math.abs(at(a) - at(effort)) - Math.abs(at(b) - at(effort)) || at(b) - at(a))[0];
+}
 
 /** Runs one model. onText/onThink get pieces as they arrive. Returns the full text. */
 export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, backups, startMs } = {}) {
+  if (isPaid(x) && overLimit(userId)) throw new ProviderError('spent', limitText(userId));
   const idle = new AbortController();
   const wait = x.plan ? PLAN_IDLE_MS : IDLE_MS;
   let timer = setTimeout(() => idle.abort(), (x.open && startMs) || wait);
   const both = signal ? AbortSignal.any([signal, idle.signal]) : idle.signal;
   let text = '';
+  let thought = '';
+  let used;
+  let cost;
   try {
     countUse(userId, x.provider);
     const key = x.plan ? userId : x.local || x.open ? undefined : keyFor(userId, x.provider);
@@ -443,9 +444,10 @@ export async function runOne(userId, x, msgs, { effort, signal, onText, onThink,
     for await (const p of gen) {
       clearTimeout(timer);
       timer = setTimeout(() => idle.abort(), wait);
-      if (p.cost) onCost?.(p.cost);
+      if (p.used) used = p.used;
+      if (p.cost) cost = p.cost;
       if (p.served) { const by = backups.find((b) => p.served.startsWith(b.model.replace(/:free$/, ''))); if (by) onServed?.(by); }
-      if (p.think) onThink?.(p.think);
+      if (p.think) { thought += p.think; onThink?.(p.think); }
       if (p.text) { text += p.text; onText?.(p.text); }
     }
     if (!text.trim()) throw new ProviderError('down', 'The model sent an empty answer.');
@@ -462,10 +464,15 @@ export async function runOne(userId, x, msgs, { effort, signal, onText, onThink,
     clearTimeout(timer);
     // An AI that never started answering took nothing.
     if (text) onUse?.({ in: tokensOf(msgs), out: tokens(text) });
+    if (cost !== undefined || (isPaid(x) && (used || text || thought))) {
+      const price = cost ?? worthOf(x, used || { in: tokensOf(msgs), out: tokens(text + thought) });
+      addSpend(userId, x.provider, price, cost === undefined);
+      onCost?.(price);
+    }
   }
 }
 
-const why = { limit: 'hit its limit', credit: 'has no credit left', auth: "didn't accept its key", down: 'is not responding', toolong: "couldn't fit this message", bad: 'returned an error', refused: 'declined', signin: 'needs you to sign in again', noplan: "isn't part of your plan" };
+const why = { limit: 'hit its limit', credit: 'has no credit left', auth: "didn't accept its key", down: 'is not responding', toolong: "couldn't fit this message", bad: 'returned an error', refused: 'declined', signin: 'needs you to sign in again', noplan: "isn't part of your plan", spent: 'is paid and your spending limit is reached' };
 
 /** Tries models in order until one starts answering. Free models only ever fall back to free ones. */
 export async function runFirst(userId, candidates, msgs, opts) {
@@ -477,7 +484,7 @@ export async function runFirst(userId, candidates, msgs, opts) {
     try {
       opts.onModel?.(x, notes);
       // OpenRouter can try the next free ones itself, within the same request.
-      const backups = x.provider === 'openrouter' && x.free && x.model !== 'openrouter/free' ? candidates.slice(i + 1).filter((y) => y.provider === 'openrouter' && y.free && y.model !== 'openrouter/free').slice(0, 2) : undefined;
+      const backups = x.provider === 'openrouter' && x.free ? candidates.slice(i + 1).filter((y) => y.provider === 'openrouter' && y.free).slice(0, 2) : undefined;
       let model = x;
       const text = await runOne(userId, x, msgs, { ...opts, backups, onServed: (y) => { model = y; notes.push(`${x.name} was busy`); opts.onModel?.(y, notes); } });
       return { text, model, notes };
@@ -491,17 +498,14 @@ export async function runFirst(userId, candidates, msgs, opts) {
   throw candidates.length > 1 ? new ProviderError(last.kind, `No model could answer: ${notes.join(', ')}.`) : last;
 }
 
-/** Best ready free models first, skipping any resting after a limit. `plans` adds plans the user already pays for. */
-export function freeModels(models, { vision = false, plans = false } = {}) {
-  return models.filter((x) => x.ready && !x.tiny && (x.free || (plans && x.plan)) && !x.waitUntil && (!vision || x.vision)).sort((a, b) => b.rank - a.rank);
+/** Who can answer now, best first: the free ones. `plans` adds plans the user already pays for, `paid` what costs money per question. */
+export function available(models, { vision = false, plans = false, paid = false } = {}) {
+  return models.filter((x) => x.ready && (x.free || (plans && x.plan) || (paid && isPaid(x) && !x.spent)) && !x.waitUntil && (!vision || x.vision)).sort((a, b) => b.rank - a.rank);
 }
 
-/** Who may do a small job about a message, cheapest first. A message for one of the user's own AIs stays
-    with that service. One for the free AIs may also go to the backup AI, which is one of them. */
-export async function forSmallJobs(userId, pickedId, answeredId) {
-  const ready = (await modelsFor(userId)).filter((x) => x.ready && !x.waitUntil);
-  const open = /^(fusion|auto|kilo:.*)$/.test(pickedId);
-  if (open && ready.some((x) => x.tiny)) return [...ready.filter((x) => x.tiny), ...freeModels(ready).filter((x) => x.provider === 'kilo' && x.rank > 65).reverse()];
+/** Who may do a small job about a message: the service that answered it, with its cheapest model first. */
+export async function forSmallJobs(userId, answeredId) {
+  const ready = (await modelsFor(userId)).filter((x) => x.ready && !x.waitUntil && !x.spent);
   const by = ready.find((x) => x.id === answeredId);
   if (!by || ['ollama', 'openrouter'].includes(by.provider)) return by ? [by] : [];
   return [...ready.filter((x) => x.provider === by.provider && x.free === by.free).sort((a, b) => a.rank - b.rank).slice(0, 1), by];

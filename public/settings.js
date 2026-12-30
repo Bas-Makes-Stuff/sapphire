@@ -1,12 +1,13 @@
-import { h, icon, call, toast, ask, glide, dropDialog } from './ui.js';
-import { S, prefs, savePrefs, loadModels, refresh, drawShell, runSetup } from './app.js';
+import { h, icon, call, money, toast, ask, glide, dropDialog } from './ui.js';
+import { S, prefs, savePrefs, loadModels, refresh, drawShell, enter, runSetup } from './app.js';
+import { restoreButton } from './backup.js';
+import { startTour } from './tour.js';
 import { colorPicker } from './welcome.js';
 import { connect, web } from './connect.js';
 import { versionRow } from './update.js';
-import { skillList } from './skills.js';
 import { openRepo } from './github.js';
 
-const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], connectors: ['github', 'Connectors'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], skills: ['spark', 'Skills'], look: ['look', 'Look'], general: ['gear', 'General'] };
+const TABS = { answers: ['chat', 'Answers'], models: ['key', 'AI models'], connectors: ['github', 'Connectors'], fusion: ['merge', 'Fusion'], memory: ['memory', 'Memory'], look: ['look', 'Look'], general: ['gear', 'General'] };
 
 export function openSettings(tab = 'answers') {
   if (!Object.hasOwn(TABS, tab)) tab = 'answers';
@@ -102,12 +103,31 @@ function memoryList() {
   return box;
 }
 
-const PAGES = {
-  skills(pane, close) {
-    head(pane, close, 'Skills', 'Instructions you use more than once. Pick one with the star in the message box, or type / there.');
-    pane.append(skillList(), h('p.hint', 'A skill can also choose the AI, effort and Research for you. Take it off and your own choices are back.'));
-  },
+/** What the paid AIs cost this month, and where that stops. */
+function spendingGroup(again) {
+  const box = h('input.input.short', { type: 'number', min: 0, step: 'any', placeholder: 'No limit', value: prefs().limit, 'aria-label': 'Spending limit in dollars a month', onchange: async () => {
+    const n = box.value.trim() === '' ? null : Number(box.value);
+    if (n !== null && !(n >= 0 && n <= 100000)) { toast('Type an amount in dollars, or leave it empty for no limit.'); return; }
+    await savePrefs({ limit: n });
+    await loadModels().catch(() => {});
+    again();
+  } });
+  const total = h('b', '…');
+  const parts = h('small');
+  const bar = h('div.meter-bar', { hidden: true }, h('i'));
+  call('GET', 'spending').then((s) => {
+    total.textContent = s.guessed && s.total >= 0.01 ? `About ${money(s.total)}` : money(s.total);
+    parts.textContent = s.by.length ? s.by.map((x) => `${S.providers.find((p) => p.id === x.provider)?.name || x.provider} ${money(x.cost)}`).join(', ') : 'Nothing. Free AIs and plans are not counted.';
+    bar.hidden = !(s.limit > 0);
+    bar.firstChild.style.width = `${Math.min(1, s.total / s.limit) * 100}%`;
+  }).catch((e) => { parts.textContent = e.message; });
+  return group('Spending',
+    opt('Limit a month, in dollars', 'When it is reached, Sapphire stops using paid AIs until next month.', box),
+    h('div.opt.spent', h('div', h('b', 'Spent this month'), parts), total, bar),
+    h('p.hint', 'OpenRouter reports what an answer cost. For the others it is worked out from their prices, so it can differ a little from your bill.'));
+}
 
+const PAGES = {
   memory(pane, close, again) {
     head(pane, close, 'Memory', 'What you tell one AI, all of them know.');
     pane.append(group(null, opt('Use memory', prefs().memory === false ? 'Off. Nothing is learned from your chats or sent along.' : 'Sapphire learns lasting facts from your chats and uses them in new ones.', toggle('memory', true, 'Use memory', again))),
@@ -142,7 +162,6 @@ const PAGES = {
       if (p.id === 'claudeplan') return row(p, `Through Claude Code on this computer${used(p)}`, web('https://claude.ai/settings/usage', 'Usage'), off(p, 'Sapphire stops using Claude Code. You stay signed in there.'));
       if (p.id === 'openrouter') {
         const el = row(p, 'Signed in', web('https://openrouter.ai/settings/credits', 'Credit'), off(p, 'The sign-in is removed from this computer. To end it at OpenRouter too, delete the key named Sapphire there.'));
-        const money = (n) => `$${n.toFixed(2)}`;
         call('GET', 'openrouter').then((u) => { el.querySelector('small').textContent = [u.limit ? `${u.used} of ${u.limit} free requests used today` : `Signed in${used(p)}`, u.spent > 0 && `${money(u.spent)} spent this month`, u.left != null && `${money(u.left)} left on its limit`].filter(Boolean).join(', '); }).catch(() => {});
         return el;
       }
@@ -155,16 +174,17 @@ const PAGES = {
 
     const connected = all.filter((p) => p.connected);
     pane.append(...[
-      group(null, opt('Free AIs without an account', 'Nemotron, Particle-1, Beam and others. Their makers may keep what you write and learn from it.', seg('open', { all: 'On', off: 'Off' }, 'off', async () => { await loadModels().catch((x) => toast(x.message)); again(); })),
+      group(null, opt('Nemotron, free without an account', 'NVIDIA may keep what you write and learn from it.', seg('open', { all: 'On', off: 'Off' }, 'off', async () => { await loadModels().catch((x) => toast(x.message)); again(); })),
         opt('Usage', 'Saver asks each AI less often and sends less text, so limits and plans last longer. Full gives them more to work with.', seg('usage', { save: 'Saver', full: 'Full' }, 'save'))),
       connected.length && group('Connected', connected.map(on)),
+      spendingGroup(again),
       connected.some((p) => p.id === 'openrouter') && group('OpenRouter',
         opt('Private AIs only', "Skips AIs whose hosts keep or learn from what you write. That leaves out many free ones.", toggle('orPrivate', false, 'Private AIs only')),
         opt('Paid AIs', 'Which host answers when several offer the same AI.', seg('orSort', { '': 'Balanced', price: 'Cheapest', throughput: 'Fastest' }, ''))),
       more('Plans you already have', (p) => p.plan === 'plan'),
       more('Free', (p) => p.kind === 'chat' && (p.plan === 'free' || p.plan === 'local')),
       more('Pay per use', (p) => p.kind === 'chat' && p.plan === 'paid'),
-      more('Web search and pictures', (p) => ['search', 'image'].includes(p.kind)),
+      more('Search and dictation', (p) => ['search', 'voice'].includes(p.kind)),
       h('details.why', h('summary', 'Why not Google AI Pro or the GLM Coding Plan?'), h('p.hint', "Their makers don't allow those plans in other apps, and accounts have been blocked for it. Use a key instead.")),
     ].filter(Boolean));
   },
@@ -182,35 +202,41 @@ const PAGES = {
   },
 
   fusion(pane, close) {
-    head(pane, close, 'Fusion', 'A quick question goes to one AI, a normal one to three and a hard one to five, each from another company. One of them merges the answers.');
-    const ready = S.models.filter((x) => x.ready && x.model !== 'openrouter/free').sort((a, b) => Boolean(b.plan) - Boolean(a.plan) || b.free - a.free || b.rank - a.rank).slice(0, 60);
+    head(pane, close, 'Fusion', 'Asks the best three AIs you have, each from another company. The strongest checks the others and writes one answer. A small question takes just one.');
+    const ready = S.models.filter((x) => x.ready).sort((a, b) => Boolean(b.plan) - Boolean(a.plan) || b.free - a.free || b.rank - a.rank);
     // The same AI can come from two services. Then the service is shown too.
     const base = (x) => x.model.split('/').pop().replace(/:free$/, '');
     const label = (x) => (ready.some((y) => y !== x && base(y) === base(x)) ? `${x.name} (${{ kilo: 'Kilo' }[x.provider] || S.providers.find((p) => p.id === x.provider)?.name || x.provider})` : x.name);
     const chosen = new Set((prefs().panel || []).filter((id) => ready.some((x) => x.id === id)));
-    const boxes = h('div.checks', ready.map((x) => { const c = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: () => { if (c.checked && chosen.size >= 5) { c.checked = false; toast('Five AIs is the most Fusion can use.'); return; } c.checked ? chosen.add(x.id) : chosen.delete(x.id); savePrefs({ panel: [...chosen] }); } }); return h('label', { title: x.model }, c, h('span', label(x)), x.free ? null : h(`span.tag${x.plan ? '.plan' : ''}`, x.plan ? 'Plan' : 'Paid')); }));
+    const boxes = h('div.checks', ready.map((x) => { const c = h('input', { type: 'checkbox', checked: chosen.has(x.id), onchange: () => { if (c.checked && chosen.size >= 3) { c.checked = false; toast('Three AIs is the most Fusion uses.'); return; } c.checked ? chosen.add(x.id) : chosen.delete(x.id); savePrefs({ panel: [...chosen] }); } }); return h('label', { title: x.model }, c, h('span', label(x)), x.free ? null : h(`span.tag${x.plan ? '.plan' : ''}`, x.plan ? 'Plan' : 'Paid')); }));
     const judge = h('select.input.short', { 'aria-label': 'Who writes the final answer', onchange: () => savePrefs({ judge: judge.value }) }, h('option', { value: '' }, 'Strongest available'), ready.map((x) => h('option', { value: x.id, selected: prefs().judge === x.id }, label(x))));
     pane.append(
       group(null,
         opt('Final answer written by', null, judge),
-        opt('Switch when an AI can\'t answer', 'Another free AI takes its place. Never a paid one.', toggle('fallback', true, "Switch when an AI can't answer")),
-        opt('Use my plans', 'Let Fusion use the plans you connected.', toggle('plans', true, 'Use my plans'))),
-      h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to five yourself, or none to let Sapphire choose.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
+        opt('Switch when an AI can\'t answer', 'Another one takes its place, and only a paid one when you allow those below.', toggle('fallback', true, "Switch when an AI can't answer")),
+        opt('Use my plans', 'Your ChatGPT or Claude plan. Credit at OpenRouter is the switch below.', toggle('plans', true, 'Use my plans')),
+        opt('Use paid AIs', 'In Build the big ones, such as Claude and ChatGPT. In a chat one small one at most, for a hard question or when your other AIs are weak or at their limit. A note tells you each time credit may be used.', toggle('paid', false, 'Use paid AIs'))),
+      h('section.group', h('h4', 'AIs that answer'), h('p.hint', 'Pick up to three yourself, or none to let Sapphire choose.'), ready.length ? boxes : h('p.note', 'Turn on or connect an AI first.')));
   },
 
   look(pane, close) {
     head(pane, close, 'Look');
-    pane.append(group(null, opt('Theme', null, seg('theme', { dark: 'Dark', light: 'Light', system: 'System' }, 'dark')), opt('Text size', null, seg('size', { small: 'Small', normal: 'Normal', large: 'Large' }, 'normal')), opt('Chat width', null, seg('width', { normal: 'Normal', wide: 'Wide' }, 'normal')), opt('Background glow', null, toggle('glow', true, 'Background glow'))),
+    pane.append(group(null, opt('Theme', null, seg('theme', { dark: 'Dark', light: 'Light', system: 'System' }, 'dark')), opt('Text size', null, seg('size', { small: 'Small', normal: 'Normal', large: 'Large' }, 'normal')), opt('Chat width', null, seg('width', { normal: 'Normal', wide: 'Wide' }, 'normal')), opt('Background glow', null, toggle('glow', true, 'Background glow')),
+      opt('Sapph', 'The gem that gives short tips and shows how things went. When it is off, you see the plain gem.', toggle('sapph', true, 'Show Sapph and tips'))),
       h('section.group', h('h4', 'Color'), colorPicker(prefs(), savePrefs)));
   },
 
-  general(pane, close) {
+  general(pane, close, again) {
     head(pane, close, 'General');
     const name = h('input.input.short', { value: S.user.name, maxlength: 60, autocomplete: 'name', 'aria-label': 'Name', onchange: async () => { try { S.user.name = (await call('PATCH', 'me', { name: name.value })).name; drawShell(); } catch (x) { toast(x.message); name.value = S.user.name; } } });
     pane.append(group(null, opt('Name', null, name),
-      opt('Open Sapphire in', null, seg('startMode', { chat: 'Chat', research: 'Deep research', build: 'Build', images: 'Images' }, 'chat')),
+      opt('Open Sapphire in', null, seg('startMode', { chat: 'Chat', research: 'Deep research', build: 'Build' }, 'chat')),
       opt('Enter sends the message', 'When off, use Ctrl or Command with Enter.', toggle('enterSends', true, 'Enter sends the message')),
-      opt('Welcome setup', 'Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again'))),
+      S.info.quick && opt('Quick ask', S.info.quick.on && !S.info.quick.works ? `Another program already uses ${S.info.quick.keys}, so this doesn't work now.` : `${S.info.quick.keys} opens a small Sapphire box over whatever you are doing.`, toggle('quick', true, 'Quick ask', async () => { S.info = await call('GET', 'state').catch(() => S.info); again(); }))),
+    group('Start', opt('Welcome setup', 'Name, color, theme and who answers. Your chats and connected AIs stay.', h('button.btn.small', { type: 'button', onclick: runSetup }, 'Run again')),
+      opt('Tour', 'The four places that matter, in a minute.', h('button.btn.small', { type: 'button', onclick: () => { close(); startTour(); } }, 'Take the tour'))),
+    group('Backup', opt('Save a backup', 'All chats, projects, memory and settings in one file. Keys and sign-ins are never in it. Anyone with the file can read your chats.', h('a.btn.small', { href: '/api/backup', download: '' }, icon('save'), 'Save')),
+      opt('Restore a backup', 'Adds what is in the file. Everything you have here stays.', restoreButton('Choose a file', async (user) => { close(); await enter(user); }))),
     group('Updates', versionRow(),
       opt('Automatic updates', S.info.platform === 'darwin' ? 'Sapphire tells you when there is a new version.' : 'New versions download in the background and install when you quit Sapphire.', toggle('updates', true, 'Automatic updates'))));
   },

@@ -1,4 +1,4 @@
-// Files next to a chat with their versions, compacting, project files and skills.
+// Files next to a chat with their versions, compacting and project files.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { app, ask, fresh } from './helper.js';
@@ -84,17 +84,4 @@ test('only the parts of a project file that fit a question go along', async () =
   const hit = end.passages.find((p) => p.place === 'Returns');
   assert.match((await c('GET', `/api/projects/${id}/passages/${hit.id}`)).json.text, /45 days/);
   assert.equal((await c('POST', `/api/projects/${id}/knowledge`, { name: 'scan.pdf', kind: 'pdf', files: [{ path: 'scan.pdf', text: ' ' }] })).status, 400);
-});
-
-test('skills: three to start with, your own, and used for a question', async () => {
-  const c = await fresh();
-  assert.deepEqual((await c('GET', '/api/skills')).json.map((s) => s.name), ['Code review', 'Spec writer', 'UX critique']);
-  assert.equal((await c('POST', '/api/skills', { name: 'Empty' })).status, 400);
-  const mine = (await c('POST', '/api/skills', { name: 'Pirate', prompt: 'Answer like a pirate captain.', web: false })).json;
-  seen.length = 0;
-  await ask(c, { text: 'How do I tie a good strong knot?', skill: mine.id });
-  assert.ok(JSON.stringify(seen.at(-1).messages).includes('Answer like a pirate captain.'));
-  assert.equal((await c('PATCH', `/api/skills/${mine.id}`, { name: 'Captain' })).json.prompt, mine.prompt);
-  await c('DELETE', `/api/skills/${mine.id}`);
-  assert.equal((await c('GET', '/api/skills')).json.length, 3);
 });

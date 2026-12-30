@@ -1,15 +1,31 @@
 import { h, icon, call, copy, still, dropDialog } from './ui.js';
 import { S, savePrefs, loadModels, refresh } from './app.js';
 import { openSettings } from './settings.js';
-import { BILLING } from './picker.js';
+import { moodOf, sapph } from './sapph.js';
 
 export const web = (href, label) => h('a.btn.small', { href, target: '_blank', rel: 'noreferrer' }, icon('open'), label);
+
+/** May Fusion use AIs that cost money? Asked once, where it matters. */
+const allowPaid = (again) => h('button.btn.small.main', { type: 'button', onclick: async () => { await savePrefs({ paid: true }); again(); } }, 'Allow and answer again');
+export const paidRow = ({ names, again, no }) => h('div.problem.soft', { role: 'status' }, sapph('calm'),
+  h('span', `${names.join(' and ')} ${names.length === 1 ? 'is' : 'are'} connected too, and stronger at this, but ${names.length === 1 ? 'uses' : 'use'} credit from your account. May Fusion use paid AIs? The big ones, such as Claude and ChatGPT, only in Build.`),
+  allowPaid(again), h('button.btn.small', { type: 'button', onclick: async () => { await savePrefs({ paid: false }); no(); } }, 'No'));
+
+/** What went wrong, with the buttons that solve it. `again` tries once more. */
+export function problemRow({ text, soft, need, why, again }) {
+  const fix = need === 'paid' ? allowPaid(again) : need ? h('button.btn.small.main', { type: 'button', onclick: () => connect(need, { why, then: again || undefined }) }, 'Connect')
+      : /limit on your ChatGPT plan/.test(text) ? web('https://chatgpt.com/settings/usage', 'Manage usage')
+        : /spending limit/.test(text) ? h('button.btn.small', { type: 'button', onclick: () => openSettings('models') }, 'Change the limit') : null;
+  return h(`div.problem${soft ? '.soft' : ''}`, { role: soft ? 'status' : 'alert' }, sapph(soft ? 'calm' : moodOf(text)), h('span', text), fix, again && !need && h('button.btn.small', { type: 'button', onclick: () => again() }, 'Try again'));
+}
+/** The mark on top of a dialog when something worked. */
+export const doneMark = () => sapph('happy') || h('span.ring', icon('check'));
 
 // What a key from these services looks like, so a freshly copied one can be recognised.
 const LOOKS = { google: /^(AIza[\w-]{35}|AQ\.[\w.-]{20,300})$/, groq: /^gsk_\w{30,}$/, github: /^(github_pat_\w{50,255}|gh[po]_\w{30,255})$/ };
 
 /** Asks to connect one AI, right where it is needed. Runs `then` once it works. `why` names what needs it. */
-export function connect(id, { why, then, pays } = {}) {
+export function connect(id, { why, then } = {}) {
   const p = S.providers.find((x) => x.id === id);
   if (!p) return;
   let ok = false;
@@ -21,7 +37,7 @@ export function connect(id, { why, then, pays } = {}) {
     await loadModels().catch(() => {});
     if (!d.open) { finish(); return; }
     ok = true;
-    d.replaceChildren(h('div.yes', h('span.ring', icon('check')), h('h2', p.plan === 'open' ? 'All set' : `${p.name} is connected`), note && h('p.hint', note), note && h('button.btn.main', { type: 'button', onclick: () => d.close() }, 'Got it')));
+    d.replaceChildren(h('div.yes', doneMark(), h('h2', p.plan === 'open' ? 'All set' : `${p.name} is connected`), note && h('p.hint', note), note && h('button.btn.main', { type: 'button', onclick: () => d.close() }, 'Got it')));
     d.querySelector('button')?.focus();
     if (!note) setTimeout(() => d.close(), still() ? 700 : 1200);
   };
@@ -53,31 +69,16 @@ export function connect(id, { why, then, pays } = {}) {
   const PAGES = {
     openrouter: () => page('Connect OpenRouter', `${why ? `${why} needs an OpenRouter account. ` : ''}Sign in once in your browser and press Authorize. There is no key to copy.`,
       act('Continue with OpenRouter', 'Opening your browser…', async (b) => { if (await viaBrowser(b, 'openrouter')) await done(); }),
-      h('p.hint', 'Free: 50 requests a day with its free AIs. With credit on your account: hundreds more, including Gemini and GPT. Sapphire only uses paid ones when you pick them yourself.'),
+      h('p.hint', 'Free: 50 requests a day with its free AIs. With credit on your account: ChatGPT, Grok, Kimi, Gemini, GLM, Claude and DeepSeek too. Sapphire only uses paid ones when you pick them, or when you allow Fusion to.'),
       h('p.hint', 'Already have a key? ', h('button.link', { type: 'button', onclick: () => { d.replaceChildren(PAGES.key()); d.querySelector('input').focus(); } }, 'Use it instead'))),
-    kilo: () => page('Turn on the free AIs?', 'Nemotron, Particle-1, Beam and others answer without an account. Their makers may keep what you write and learn from it, so leave private things out.',
+    kilo: () => page('Turn on Nemotron?', 'It answers for free, without an account. NVIDIA may keep what you write and learn from it, so leave private things out.',
       act('Turn on', 'Turning on…', async () => {
         await savePrefs({ open: 'all' });
         await loadModels();
-        if (!S.models.some((x) => x.provider === 'kilo' && x.ready)) throw new Error("The free AIs can't be reached right now. Check your internet connection.");
+        if (!S.models.some((x) => x.provider === 'kilo' && x.ready)) throw new Error("Nemotron can't be reached right now. Check your internet connection.");
         await done();
       }),
       !S.models.some((x) => x.ready) && h('p.hint', 'Rather use your own? ', h('button.link', { type: 'button', onclick: () => { d.close(); openSettings('models'); } }, 'Connect one'))),
-    cloudflare: () => {
-      const field = (label, placeholder, type) => h('input.input', { type, autocomplete: 'off', spellcheck: 'false', placeholder, 'aria-label': label });
-      const account = field('Account ID', 'Account ID', 'text');
-      const token = field('API token', 'API token', 'password');
-      return page('Connect Cloudflare', `${why ? `${why} needs a free Cloudflare account. ` : ''}Makes FLUX.2 pictures, about 95 a day free, without a payment card.`,
-        act('Connect', 'Checking…', async () => {
-          const [a, t] = [account.value.trim(), token.value.trim()];
-          if (!/^[0-9a-f]{32}$/i.test(a)) { account.focus(); throw new Error('Paste the Account ID first. It has 32 letters and numbers.'); }
-          if (!t) { token.focus(); throw new Error('Paste the API token too.'); }
-          await call('PUT', 'keys/cloudflare', { key: `${a.toLowerCase()}:${t}` });
-          await done();
-        }),
-        h('ol', h('li', 'Open Workers AI and sign in or make an account.'), h('li', 'Choose Use REST API, then Create a Workers AI API Token, and copy the token.'), h('li', 'Copy the Account ID on the same page.')),
-        h('div.row', web(p.keyUrl, 'Open Workers AI')), account, token, h('p.hint', 'Encrypted on this computer and only sent to Cloudflare.'));
-    },
     ollama: () => page('Run AIs on this computer', 'Install Ollama and download a model in it. Sapphire finds it by itself.',
       act('Check again', 'Checking…', async () => {
         await loadModels();
@@ -121,8 +122,7 @@ export function connect(id, { why, then, pays } = {}) {
         };
         get.addEventListener('click', () => { addEventListener('focus', grab); d.addEventListener('close', () => removeEventListener('focus', grab)); });
       }
-      const nano = pays && p.id === 'google';
-      return page(`Connect ${p.name}`, own ? own.text : nano ? `${why} costs about $0.034 a picture. Google wants billing turned on for your key, usually with $5 up front. Without billing the same key still gives you Gemini for free.` : `${why ? `${why} needs ${free && !pays ? 'a free' : 'a'} key. ` : ''}${p.note}`,
+      return page(`Connect ${p.name}`, own ? own.text : `${why ? `${why} needs ${free ? 'a free' : 'a'} key. ` : ''}${p.note}`,
         act('Connect', 'Checking…', async (b) => {
           const key = input.value.trim();
           if (!key) { input.focus(); throw new Error(own ? 'Paste your token first.' : 'Paste your key first.'); }
@@ -136,7 +136,7 @@ export function connect(id, { why, then, pays } = {}) {
           await done();
         }),
         own ? own.steps : looks && h('p.hint', `${p.id === 'google' ? 'Google has no sign-in for other apps, but its key is free. ' : ''}Sign in there, create a key and press Copy. Sapphire picks it up when you come back.`),
-        h('div.row', get, nano && web(BILLING, 'Turn on billing'), p.app && web(p.app, 'Open its free app')), input,
+        h('div.row', get, p.app && web(p.app, 'Open its free app')), input,
         h('p.hint', 'Encrypted on this computer and only sent to this service.'));
     },
   };

@@ -8,7 +8,7 @@ const ago = (t) => {
   return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n < 14 ? `${n} days ago` : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-async function open(x) {
+export async function openApp(x) {
   if (!S.info.apps) { openChat(x.id); return; }
   try { await call('POST', `apps/${x.id}/open`, {}); x.used = Date.now(); } catch (e) { toast(e.message); }
 }
@@ -40,7 +40,7 @@ export function appsView(list, redraw) {
     list.length ? h('div.app-grid', list.map((x) => {
       const picture = h('img', { src: `/api/apps/${x.id}/picture?v=${x.changed}`, alt: '', loading: 'lazy', onerror: () => { picture.src = '/icon-192.png'; picture.className = 'gem'; } });
       const card = h('div.app-card',
-        h('button.app-open', { type: 'button', title: `Open ${x.name}`, onclick: () => open(x) }, h('span.app-pic', picture), h('b', x.name), h('small', x.used > x.changed ? `Opened ${ago(x.used)}` : `Built ${ago(x.changed)}`)),
+        h('button.app-open', { type: 'button', title: `Open ${x.name}`, onclick: () => openApp(x) }, h('span.app-pic', picture), h('b', x.name), h('small', x.used > x.changed ? `Opened ${ago(x.used)}` : `Built ${ago(x.changed)}`)),
         h('button.icon-btn', { type: 'button', title: 'Options', 'aria-label': `Options for ${x.name}`, 'aria-haspopup': 'menu', onclick: (e) => options(x, e.currentTarget, redraw) }, icon('dots')));
       return card;
     })) : h('p.hint', 'Nothing here yet. What you make in Build shows up here.')));

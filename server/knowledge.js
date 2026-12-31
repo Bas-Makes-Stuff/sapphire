@@ -58,7 +58,7 @@ export function terms(text, most = 28) {
   return words.map((w) => ({ word: w.length > 6 ? w.slice(0, -2) : w.length > 4 ? w.slice(0, -1) : w, more: w.length > 3 }));
 }
 export const searchWords = (text) => terms(text).map(({ word, more }) => `"${word}"${more ? '*' : ''}`).join(' OR ');
-const BROAD = /\b(summar\w*|overview|recap|whole|entire|everything|samenvat\w*|overzicht|hele|alles|zusammenfass\w*|überblick|résum\w*|resum\w*)\b|\bvat\b.*\bsamen\b|\b(what|waar)\b.{0,40}\b(about|over)\b/i;
+export const BROAD = /\b(summar\w*|overview|recap|whole|entire|everything|samenvat\w*|overzicht|hele|alles|zusammenfass\w*|überblick|résum\w*|resum\w*)\b|\bvat\b.*\bsamen\b|\b(what|waar)\b.{0,40}\b(about|over)\b/i;
 const FIELDS = 'p.id, p.file, p.place, p.text, k.id AS kid, k.name';
 const plainName = (n) => n.split('/').pop().replace(/\.\w+$/, '').toLowerCase();
 

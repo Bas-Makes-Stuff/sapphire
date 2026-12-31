@@ -1,7 +1,7 @@
 {
   "name": "sapphire",
   "productName": "Sapphire",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "updates": "https://api.github.com/repos/Bas-Makes-Stuff/sapphire/releases/latest",
   "private": true,
   "description": "Every AI. One best answer.",
@@ -10,7 +10,7 @@
   "main": "desktop/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/app.test.js test/live.test.js test/github.test.js test/files.test.js test/build.test.js test/research.test.js",
+    "test": "node --test test/app.test.js test/live.test.js test/github.test.js test/files.test.js test/build.test.js test/research.test.js test/chat.test.js",
     "build:win": "electron-builder --win",
     "build:mac": "electron-builder --mac",
     "build:personal": "electron-builder --win -c.extraMetadata.personalBuild=true -c.directories.output=dist/personal"

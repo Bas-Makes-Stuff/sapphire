@@ -12,7 +12,7 @@ export const heard = []; // who got a recording
 /** Web pages for research, by address. A function gets the response to write itself. */
 export const pages = new Map();
 export const opened = [];
-export const behave = { limit: new Set(), down: new Set(), wait: '120', facts: '{"save":[]}', say: null, heard: 'Hello from the microphone.', gemini: ['gemini-helium', 'gemini-3.8-flash'] };
+export const behave = { limit: new Set(), down: new Set(), wait: '120', facts: '{"save":[]}', say: null, cut: false, heard: 'Hello from the microphone.', gemini: ['gemini-helium', 'gemini-3.8-flash'] };
 
 const LISTS = { openai: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-oss-120b'], xai: ['grok-4.7'], kimi: ['kimi-k3.1-pro'], deepseek: ['deepseek-v4-pro', 'deepseek-flash'] };
 
@@ -117,6 +117,7 @@ export function startMock(port = 0) {
     if (slow) await new Promise((r) => { setTimeout(r, slow * (20 + Math.random() * 30)); });
     put({ reasoning_content: 'Weighing cost against age. ' });
     for (const piece of reply(body).match(/[\s\S]{1,14}/g) || []) { put({ content: piece }); if (slow) await new Promise((r) => { setTimeout(r, slow); }); }
+    if (behave.cut) res.write(`data: ${JSON.stringify({ model: body.model, choices: [{ delta: {}, finish_reason: 'length' }] })}\n\n`);
     if (req.url.startsWith('/openrouter')) res.write(`data: ${JSON.stringify({ model: body.model, choices: [], usage: { cost: body.model.endsWith(':free') ? 0 : 0.0021 } })}\n\n`);
     if (body.stream_options?.include_usage) res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1700 } })}\n\n`);
     res.end('data: [DONE]\n\n');

@@ -130,10 +130,10 @@ function putBack(head, found, theUser) {
       ['INSERT INTO chats(user_id,project_id,title,mode,pinned,summary,tokens_in,tokens_out,cost,repo,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', user.id, ids.project.get(x.project_id) ?? null, str(x.title, 120) || 'Chat', ['chat', 'research', 'build'].includes(x.mode) ? x.mode : 'chat', x.pinned ? 1 : 0, str(x.summary), num(x.tokens_in), num(x.tokens_out), num(x.cost), str(x.repo, 200), num(x.created), num(x.updated)])) chats.add(x.id);
   }
   for (const x of of('message')) {
-    if (!chats.has(x.chat_id) || !['user', 'assistant'].includes(x.role)) continue;
+    if (!chats.has(x.chat_id) || !['user', 'assistant', 'old'].includes(x.role)) continue;
     put('message', x, null, ['INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', ids.chat.get(x.chat_id), x.role, str(x.content), JSON.stringify(rewire(JSON.parse(x.meta), ids)), num(x.created)]);
   }
-  for (const x of of('chat')) if (chats.has(x.id) && x.summary_to) run('UPDATE chats SET summary_to=? WHERE id=?', ids.message.get(x.summary_to) ?? 0, ids.chat.get(x.id));
+  for (const x of of('chat')) if (chats.has(x.id) && x.summary_to) run('UPDATE chats SET summary_to=? WHERE id=?', x.summary_to < 0 ? -1 : ids.message.get(x.summary_to) ?? 0, ids.chat.get(x.id));
   for (const x of of('file')) if (chats.has(x.chat_id) && safePath(x.path)) run('INSERT OR REPLACE INTO files VALUES(?,?,?,?)', ids.chat.get(x.chat_id), safePath(x.path), str(x.content), num(x.updated));
   for (const x of of('version')) if (chats.has(x.chat_id) && safePath(x.path)) run('INSERT OR REPLACE INTO versions VALUES(?,?,?,?,?,?)', ids.chat.get(x.chat_id), safePath(x.path), num(x.n), x.content === null ? null : str(x.content), str(x.made_by, 200), num(x.created));
   for (const x of of('app')) if (chats.has(x.chat_id)) { keepData(ids.chat.get(x.chat_id), JSON.parse(str(x.data) || '{}')); run('UPDATE apps SET name=?, used=? WHERE chat_id=?', str(x.name, 60), num(x.used), ids.chat.get(x.chat_id)); }

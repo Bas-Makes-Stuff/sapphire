@@ -1,5 +1,6 @@
 // Small, safe Markdown renderer: everything is escaped first, then marked up.
 import { cells, isRule } from './live.js';
+import { INLINE, looksLike, math } from './math.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -37,13 +38,20 @@ function inline(raw, sources) {
   const hold = (html) => `\u0001${keep.push(html) - 1}\u0002`;
   let s = raw.replace(/[\u0001\u0002]/g, '');
   s = s.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (_, t, c) => hold(`<code>${esc(c.trim())}</code>`));
-  s = s.replace(/!?\[([^\]\n]+)\]\((<[^>\n]+>|[^\s)]+)(?:\s+"[^"]*")?\)/g, (all, t, u) => {
+  s = s.replace(INLINE, (all, a, b, c, d) => {
+    const tex = a ?? b ?? c ?? d;
+    if (d !== undefined && !looksLike(d)) return all;
+    const html = math(tex, b !== undefined || c !== undefined);
+    return html ? hold(html) : all;
+  });
+  // An address may have brackets in it, like https://en.wikipedia.org/wiki/Mercury_(planet).
+  s = s.replace(/!?\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/g, (all, t, u) => {
     u = u.replace(/^<|>$/g, '');
     // Links to Sapphire's own pages. They only open a page, whoever wrote them.
     if (/^sapphire:[a-z]+(\/[a-z]+)?$/.test(u)) return hold(`<button type="button" class="go" data-go="${esc(u.slice(9))}">${esc(t)}</button>`);
     return safeUrl(u) ? hold(`<a href="${esc(u)}" target="_blank" rel="noreferrer">${esc(t)}</a>`) : all;
   });
-  s = s.replace(/\bhttps?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?]/g, (u) => hold(`<a href="${esc(u)}" target="_blank" rel="noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</a>`));
+  s = s.replace(/\bhttps?:\/\/(?:[^\s<>"'()\]]|\([^\s<>"'()\]]*\))+(?<![.,;:!?])/g, (u) => hold(`<a href="${esc(u)}" target="_blank" rel="noreferrer">${esc(u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60))}</a>`));
   if (sources?.length) {
     s = s.replace(/\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]/g, (all, list) => {
       const ns = list.split(',').map(Number);
@@ -126,6 +134,16 @@ export function markdown(src, sources, blocks) {
     let m;
     if ((m = /^\s*(```+|~~~+)\s*([\w+#.-]*)/.exec(l))) { out += fence(m); continue; }
     if ((m = /^(#{1,6})\s+(.*?)\s*#*$/.exec(l))) { const n = Math.min(m[1].length + 1, 5); out += `<h${n}>${I(m[2])}</h${n}>`; i++; continue; }
+    // A formula on lines of its own.
+    if ((m = /^\s*(\\\[|\$\$)/.exec(l))) {
+      const shut = m[1] === '$$' ? '$$' : '\\]';
+      let to = i;
+      const has = (k) => lines[k].slice(k === i ? lines[k].indexOf(m[1]) + 2 : 0).includes(shut);
+      while (to < lines.length && to < i + 60 && !has(to)) to++;
+      const whole = to < lines.length && to < i + 60 ? lines.slice(i, to + 1).join('\n').trim() : '';
+      const html = whole.endsWith(shut) && math(whole.slice(2, -2), true);
+      if (html) { out += `<div class="math">${html}</div>`; i = to + 1; continue; }
+    }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out += '<hr>'; i++; continue; }
     if (/^\s*>/.test(l)) {
       const buf = [];
@@ -153,7 +171,7 @@ export function markdown(src, sources, blocks) {
       continue;
     }
     const buf = [];
-    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>)/.test(lines[i]) && !(buf.length && LI.test(lines[i])) && !(lines[i].includes('|') && isRule(lines[i + 1]))) buf.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|\\\[|\$\$)/.test(lines[i]) && !(buf.length && LI.test(lines[i])) && !(lines[i].includes('|') && isRule(lines[i + 1]))) buf.push(lines[i++]);
     if (!buf.length) buf.push(lines[i++]);
     out += `<p>${I(buf.join('\n')).replace(/\n/g, '<br>')}</p>`;
   }

@@ -4,7 +4,7 @@ import { sapphOrGem } from './sapph.js';
 import { goHome } from './app.js';
 
 const STOPS = [
-  ['.composer', 'Ask me here', 'Type anything, or press the microphone and talk. With the paperclip you add a photo.', 'calm'],
+  ['.composer', 'Ask me here', 'Type anything, or press the microphone and talk. With the paperclip you add photos and files.', 'calm'],
   ['[data-tour=model]', 'Choose who answers', 'Fusion asks three AIs and makes one answer out of them. You can also pick one AI yourself.', 'calm'],
   ['[data-tour=research]', 'Research', 'This is off until you switch it on. Then I open and read the live web first, and show where it came from.', 'calm'],
   ['[data-tour=build]', 'Build something', 'Describe an app or a game. It gets built, tested and fixed right next to the chat, and I wait there with you.', 'happy'],

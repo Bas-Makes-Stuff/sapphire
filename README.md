@@ -44,12 +44,17 @@ asks for a key at the moment you pick something that needs one. AIs that cost mo
 - **Spending limit**: set an amount a month and Sapphire stops using paid AIs when it is reached. Part of the count is an estimate.
 - **Backup**: all chats, projects and memory in one file, and back again on another computer. Keys are never in it.
 - **Sapph** gives the tour, short tips and shows how things went. Hide it in **Settings > Look**.
-- **Look at a photo**: attach, paste or drop one and ask about it. Sapphire does not make pictures.
+- **Files and photos in a chat**: attach, paste or drop a PDF, Word, Excel or PowerPoint file, code, or a picture, and ask about it. Files are read on your computer, and the AIs that answer get the text. Sapphire does not make pictures.
+- **Change a message** you sent and go on from there, or answer again and switch between the answers.
+- **Ask about this**: select a part of an answer and ask about just that.
+- **Ctrl+K** (Command on a Mac) goes to any chat, project, app or setting.
+- **Notifications** tell you when Build, Deep research or a long answer is done while you do something else.
+- **Formulas** show as real formulas.
 - **GitHub**: connect it in **Settings > Connectors** and open a repository as a project. The AIs look things up in its code, issues and pull requests. Save files back as a pull request or straight to the main branch. Nothing changes on GitHub until you press the button.
 - **Checklists and tables** in the chat that you can tick, edit and sort. An open checklist stays in sight above the message box.
 - **Files next to the chat**: documents, Mermaid diagrams, SVG drawings, tables, pages and React components, with every version and what changed.
 - **Project files**: add PDFs, files, folders, repositories and notes. Only the parts that fit your question go along.
-- **Room in a chat**: the ring at the top right shows how full it is, and one button sums up the start.
+- **Room in a chat**: the ring at the top right shows how full it is, and a free AI sums up the start when it gets long.
 - **Dictation**: press the microphone or Ctrl+D and speak. Your voice goes to Groq, Gemini or Nemotron. Sapphire keeps no recording.
 - **Help**: ask Sapphire how Sapphire works. Every AI has the guide, and answers link to the right page.
 - **Research** searches at the moment you ask, opens the pages and PDFs, and prefers new ones over old ones. Click a number in the answer to see the words it came from.

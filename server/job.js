@@ -40,11 +40,11 @@ export const isChange = (text) => CHANGE.test(text);
 
 const GO_ON = /^(yes|yeah|yep|sure|go ahead|do it|continue|go on|try again|again|ja|doe maar|ga door|opnieuw|weiter|oui|sí)\b.{0,30}$/i;
 /** The size of what the user asks now: 'small', 'normal' or 'big'. */
-export function jobOf({ history, mode, files, effort }) {
+export function jobOf({ history, mode, files, effort, docs }) {
   if (mode !== 'chat') return 'big';
   const mine = history.filter((x) => x.role === 'user').map((x) => x.content.trim());
   // "Yes, do it" is about the question before it.
   const t = GO_ON.test(mine.at(-1)) && mine.length > 1 ? mine.at(-2) : mine.at(-1);
-  if (smallJob(t)) return 'small';
+  if (smallJob(t) && !(docs && !isGreeting(t))) return 'small';
   return bigJob(t) || (files.length && isChange(t)) || ['high', 'xhigh', 'max'].includes(effort) ? 'big' : 'normal';
 }

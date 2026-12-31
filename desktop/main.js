@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, Menu, Tray, globalShortcut, screen, shell, dialog, session, systemPreferences } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, globalShortcut, screen, shell, dialog, session, systemPreferences } from 'electron';
 import * as tester from './tester.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -12,9 +12,11 @@ let tray;
 let quitting = false; // really stopping, not just closing the window
 let home;
 let door; // the address that lets this window in
+let setup; // what is remembered about this computer: { getSetup, saveSetup }
 
 app.setName('Sapphire');
-if (process.platform === 'win32') app.setAppUserModelId('app.sapphire.desktop');
+// Run from its source it has an id of its own, or Windows would show the installed Sapphire with Electron's name and icon.
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'app.sapphire.desktop' : 'app.sapphire.source');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -28,8 +30,9 @@ async function launch() {
   process.env.SAPPHIRE_DATA ||= path.join(app.getPath('userData'), 'library');
   const { start } = await import('../server/index.js');
   const { installOnClose } = await import('../server/updates.js');
-  const { getSetup, saveSetup } = await import('../server/config.js');
-  const served = await start(0, { quick, tester, apps, ...(app.isPackaged ? { install } : {}) });
+  setup = await import('../server/config.js');
+  const { getSetup, saveSetup } = setup;
+  const served = await start(0, { quick, tester, apps, notify, ...(app.isPackaged ? { install } : {}) });
   app.on('will-quit', () => { globalShortcut.unregisterAll(); if (!installing && !shuttingDown) installOnClose(); });
   home = served.url;
   door = served.open;
@@ -91,13 +94,24 @@ const quick = {
   },
   state: () => ({ ...asking, keys: `${mac ? 'Command' : 'Ctrl'}+Shift+Space` }),
   hide: () => box?.hide(),
-  open(chat) {
-    box?.hide();
-    show();
-    const go = () => win.webContents.executeJavaScript(`location.hash = 'chat=${Number(chat)}'`).catch(() => {});
-    if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go); else go();
-  },
+  open(chat) { box?.hide(); showChat(chat); },
 };
+function showChat(chat) {
+  show();
+  const go = () => win.webContents.executeJavaScript(`location.hash = 'chat=${Number(chat)}'`).catch(() => {});
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go); else go();
+}
+
+const told = new Set(); // notifications on screen: without this they are cleaned up before they can be clicked
+/** Says that a long answer is done, when the user is doing something else. */
+function notify({ chat, title, text }) {
+  if (win?.isFocused() || box?.isVisible() || !Notification.isSupported()) return;
+  const n = new Notification({ title: text, body: title, icon: mac ? undefined : path.join(here, '../public/icon-192.png') });
+  told.add(n);
+  n.on('click', () => { told.delete(n); showChat(chat); });
+  for (const over of ['close', 'failed']) n.on(over, () => told.delete(n));
+  n.show();
+}
 /** Shows the box in the upper part of the screen the mouse is on. */
 function openBox() {
   if (!home || !win) return;
@@ -181,19 +195,54 @@ function show() {
 }
 
 const SAFE = { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true };
+/** What a right-click offers: help with spelling, and cut, copy and paste. */
+function rightClick(w) {
+  w.webContents.on('context-menu', (_e, p) => {
+    const can = p.editFlags;
+    const items = [
+      ...p.dictionarySuggestions.slice(0, 5).map((label) => ({ label, click: () => w.webContents.replaceMisspelling(label) })),
+      ...(p.misspelledWord ? [{ label: 'Add to dictionary', click: () => w.webContents.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' }] : []),
+      ...(p.isEditable ? [{ role: 'cut', enabled: can.canCut }, { role: 'copy', enabled: can.canCopy }, { role: 'paste', enabled: can.canPaste }, { type: 'separator' }, { role: 'selectAll' }] : p.selectionText.trim() ? [{ role: 'copy' }] : []),
+      ...(/^https?:/.test(p.linkURL) && !p.linkURL.startsWith(home) ? [{ label: 'Copy link', click: () => clipboard.writeText(p.linkURL) }] : []),
+      ...(p.mediaType === 'image' && p.hasImageContents ? [{ label: 'Copy picture', click: () => w.webContents.copyImageAt(p.x, p.y) }] : []),
+    ];
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: w });
+  });
+}
 /** Links open in the normal browser. A window of the app itself never leaves Sapphire. */
 function stayInside(w) {
+  rightClick(w);
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   w.webContents.on('will-navigate', (e, url) => { if (new URL(url).origin !== home) e.preventDefault(); });
 }
 
+/** Where the window was last time, as long as that is still on a screen. */
+function lastPlace() {
+  const was = setup.getSetup().window;
+  const seen = was && screen.getAllDisplays().some(({ workArea: a }) => was.x + was.width > a.x + 120 && was.x < a.x + a.width - 120 && was.y >= a.y - 20 && was.y < a.y + a.height - 80);
+  if (seen) return was;
+  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+  return { width: Math.min(1320, width - 40), height: Math.min(860, height - 40) };
+}
+let placing;
+/** Remembers it a moment after the last change. */
+function keepPlace() {
+  clearTimeout(placing);
+  placing = setTimeout(() => { if (win && !win.isMinimized() && !win.isFullScreen() && win.isVisible()) setup.saveSetup({ window: { ...win.getNormalBounds(), max: win.isMaximized() } }); }, 600);
+}
+
+let fell = 0;
 function open() {
+  const { max, ...place } = lastPlace();
   win = new BrowserWindow({
-    width: 1320, height: 860, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
+    ...place, minWidth: 420, minHeight: 560, show: false, title: 'Sapphire',
     backgroundColor: '#0c0c0e', autoHideMenuBar: true, icon: path.join(here, '../public', mac ? 'icon-512.png' : 'sapphire.ico'),
     webPreferences: SAFE,
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (max) win.maximize(); win.show(); });
+  for (const change of ['resize', 'move', 'maximize', 'unmaximize']) win.on(change, keepPlace);
+  // When the page itself breaks down, it comes back once instead of staying white.
+  win.webContents.on('render-process-gone', (_e, { reason }) => { if (quitting || reason === 'clean-exit' || Date.now() - fell < 2e4) return; fell = Date.now(); win?.loadURL(door); });
   win.on('closed', () => { win = null; });
   win.on('query-session-end', () => { shuttingDown = true; });
   win.on('session-end', () => { shuttingDown = true; });

@@ -9,7 +9,7 @@ import { HttpError, ProviderError } from './errors.js';
 /** The part of a chat's messages that an AI gets, in characters. The less text, the longer every limit and plan lasts. */
 const roomFor = (mode, full) => (full ? 60000 : mode === 'build' ? 24000 : 14000);
 
-const said = (x) => `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.point ? `\n[In the preview the user pointed at this element: ${x.point.at}\n${x.point.html}]` : ''}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}`.trim();
+const said = (x) => `${x.role === 'assistant' ? stripFiles(x.content) : x.content}${x.point ? `\n[In the preview the user pointed at this element: ${x.point.at}\n${x.point.html}]` : ''}${x.pictures?.length ? `\n[You made this picture: ${x.pictures[0].prompt}]` : ''}${x.docs?.length ? `\n[Added: ${x.docs.map((d) => d.name).join(', ')}]` : ''}`.trim();
 
 /** The most recent messages that fit. Older ones are in the summary once the chat was compacted, otherwise they are left out and counted. */
 export function historyOf(chat, messages, full) {
@@ -42,7 +42,7 @@ const PIECE = 40000;
 const middle = (t, n) => (t.length > n ? `${t.slice(0, n * 0.65)}\n[...]\n${t.slice(-n * 0.35)}` : t);
 
 /** Replaces the earlier turns of a chat by a summary for the AIs. The messages themselves stay where they are. */
-export async function compact({ user, prefs, chat, messages, model, signal }) {
+export async function compact({ user, prefs, chat, messages, model, signal, quiet }) {
   const open = messages.filter((x) => x.id > (chat.summary_to || 0) && said(x));
   const at = cutAt(open);
   const old = open.slice(0, at);
@@ -52,7 +52,7 @@ export async function compact({ user, prefs, chat, messages, model, signal }) {
   // A chat with one of the user's own AIs stays with that AI.
   const picked = models.find((x) => x.id === model && x.ready);
   // A plan only helps out when nothing free can.
-  const who = picked ? [picked] : [...available(models), ...available(models, { plans: model === 'fusion' && prefs.plans !== false }).filter((x) => !x.free)];
+  const who = quiet ? (picked ? [picked].filter((x) => x.free || x.local) : available(models)) : picked ? [picked] : [...available(models), ...available(models, { plans: model === 'fusion' && prefs.plans !== false }).filter((x) => !x.free)];
   if (!who.length) throw new ProviderError('limit', 'No AI can do this right now. Try again shortly.');
 
   const pieces = [''];
@@ -69,9 +69,25 @@ export async function compact({ user, prefs, chat, messages, model, signal }) {
     notes = text.trim().slice(0, 6000);
   }
   addUse(chat.id, use);
+  // The messages may have been changed or taken out meanwhile.
+  if (!get("SELECT 1 FROM messages WHERE id=? AND chat_id=? AND role<>'old'", old.at(-1).id, chat.id)) throw new HttpError(409, 'The chat was changed in the meantime.');
   run('UPDATE chats SET summary=?, summary_to=? WHERE id=?', notes, old.at(-1).id, chat.id);
   return { summary: notes, summary_to: old.at(-1).id, messages: old.length, before: tokens(old.map(said).join('\n')), after: tokens(notes) };
 }
-export const uncompact = (chatId) => run("UPDATE chats SET summary='', summary_to=0 WHERE id=?", chatId);
+/** Sends every message again. When the user asked for that, the chat isn't summed up by itself any more. */
+export const uncompact = (chatId, asked) => run("UPDATE chats SET summary='', summary_to=? WHERE id=?", asked ? -1 : 0, chatId);
 
-export const messagesOf = (chatId) => all('SELECT * FROM messages WHERE chat_id=? ORDER BY id', chatId).map((x) => ({ id: x.id, role: x.role, content: x.content, created: x.created, ...JSON.parse(x.meta) }));
+const tidying = new Map(); // chat -> being summed up in the background
+export const tidied = (chatId) => tidying.get(chatId);
+/** Sums up the start of a chat before it no longer fits, so nothing is forgotten. Only with a free AI: this was not asked for. */
+export function tidy({ user, prefs, chatId, model }) {
+  const chat = get('SELECT * FROM chats WHERE id=?', chatId);
+  if (!chat || chat.summary_to < 0 || tidying.has(chatId)) return;
+  const messages = messagesOf(chatId);
+  const { size, room, can } = historyOf(chat, messages, prefs.usage === 'full');
+  if (!can || size < room * 0.85) return;
+  tidying.set(chatId, compact({ user, prefs, chat, messages, model, quiet: true, signal: AbortSignal.timeout(12e4) }).catch(() => null).finally(() => tidying.delete(chatId)));
+}
+
+/** The messages of a chat. `every` brings along the earlier answers to questions that were asked again. */
+export const messagesOf = (chatId, every) => all(`SELECT * FROM messages WHERE chat_id=?${every ? '' : " AND role<>'old'"} ORDER BY id`, chatId).map((x) => ({ id: x.id, role: x.role, content: x.content, created: x.created, ...JSON.parse(x.meta) }));

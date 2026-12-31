@@ -31,6 +31,8 @@ export const newer = (a, b) => {
   return i >= 0 && x[i] > y[i];
 };
 
+/** The checksum of a big file, without holding up the windows meanwhile. */
+const sumLater = async (file) => { try { const hash = crypto.createHash('sha256'); await pipeline(fs.createReadStream(file), hash); return hash.digest('hex'); } catch { return null; } };
 const sumOf = (file) => { try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; } };
 const intact = () => Boolean(ready) && sumOf(ready.file) === ready.sum;
 
@@ -49,7 +51,7 @@ async function download(a, version) {
   fs.mkdirSync(DIR, { recursive: true });
   const file = path.join(DIR, `Sapphire-Setup-${version}.exe`);
   for (const f of fs.readdirSync(DIR)) if (path.join(DIR, f) !== file) fs.rmSync(path.join(DIR, f), { force: true });
-  if (sumOf(file) === a.sum) return file; // already here from last time
+  if (await sumLater(file) === a.sum) return file; // already here from last time
   const part = `${file}.part`;
   try {
     now = { state: 'loading', version, percent: 0 };

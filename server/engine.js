@@ -7,6 +7,7 @@ import { memoryBlock } from './memory/inject.js';
 import { MAP, aboutApp, guideBlock } from './guide.js';
 import { tokens, tokensOf } from './tokens.js';
 import { block as githubBlock } from './github.js';
+import { docsBlock } from './docs.js';
 import { BUILD, GO_ON, cutOffAt, finish, inWords, join, planOrder, questionsFor } from './build.js';
 
 /* ---------- prompts ---------- */
@@ -100,8 +101,8 @@ function appQuestion(history) {
   return now || (mine.at(-1)?.length < 80 && mine.length > 1 && aboutApp(mine.at(-2)) ? 1 : 0);
 }
 
-function systemPrompt({ mode, prefs, sources, files, name, project, memories = [], history, appNow, summary, knowledge, github, points, unfound }) {
-  const own = `\n\n${preferences(prefs, mode, name, project)}${memoryBlock(memories, lastUser(history).content, prefs.usage === 'full' ? 3000 : 1200)}${summaryBlock(summary)}${knowledgeBlock(knowledge)}${mode === 'research' ? '' : githubBlock(github)}`;
+function systemPrompt({ mode, prefs, sources, files, name, project, memories = [], history, appNow, summary, knowledge, docs, github, points, unfound }) {
+  const own = `\n\n${preferences(prefs, mode, name, project)}${memoryBlock(memories, lastUser(history).content, prefs.usage === 'full' ? 3000 : 1200)}${summaryBlock(summary)}${knowledgeBlock(knowledge)}${docsBlock(docs)}${mode === 'research' ? '' : githubBlock(github)}`;
   if (mode === 'build') {
     const now = files.length ? `\n\nCurrent project files:\n${files.map((f) => `<file path="${f.path}">\n${f.content}\n</file>`).join('\n')}` : '';
     return `${rules(prefs)}\n${BUILD}\nThe rules about length and citing are for what you say outside the file blocks. The files themselves are always complete.${own}${sourcesBlock(sources)}${now}`;
@@ -113,10 +114,10 @@ function systemPrompt({ mode, prefs, sources, files, name, project, memories = [
 }
 /** About how many tokens each part of a question takes, before any web sources. */
 export function measure(ctx) {
-  const bare = { ...ctx, sources: [], files: [], project: null, memories: [], summary: '', knowledge: null };
+  const bare = { ...ctx, sources: [], files: [], project: null, memories: [], summary: '', knowledge: null, docs: null };
   const base = tokens(systemPrompt(bare));
   const extra = (part) => Math.max(0, tokens(systemPrompt({ ...bare, ...part })) - base);
-  return { rules: base, memory: extra({ memories: ctx.memories }), project: extra({ project: ctx.project }), knowledge: extra({ knowledge: ctx.knowledge }), summary: extra({ summary: ctx.summary }), files: extra({ files: ctx.files }), messages: tokensOf(ctx.history) };
+  return { rules: base, memory: extra({ memories: ctx.memories }), project: extra({ project: ctx.project }), knowledge: extra({ knowledge: ctx.knowledge }), docs: extra({ docs: ctx.docs }), summary: extra({ summary: ctx.summary }), files: extra({ files: ctx.files }), messages: tokensOf(ctx.history) };
 }
 
 /* ---------- the pipeline ---------- */
@@ -438,6 +439,7 @@ async function run(ctx) {
     onUse: (u) => ctx.emit('use', u),
     onThink: (t) => ctx.emit('think', t),
     onText: (t) => ctx.emit('text', t),
+    onCut: () => { if (!build) ctx.emit('cut', true); },
   });
   try {
     let out;

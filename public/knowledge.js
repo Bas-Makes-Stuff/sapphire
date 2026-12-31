@@ -3,37 +3,8 @@ import { h, icon, call, toast, ask, menu, spin, dropDialog } from './ui.js';
 import { S, reloadProjects } from './app.js';
 import { short } from './meter.js';
 import { onGithub, pickRepo } from './github.js';
-import { MAX_FILE, isPdf, isSecret, readable, worthReading } from './readable.js';
-
-/** The text of a PDF, one part per page. */
-async function readPdf(file, progress) {
-  const pdf = await import('/vendor/pdf.mjs');
-  pdf.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.mjs';
-  let doc;
-  try { doc = await pdf.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, useWasm: false, disableFontFace: true, verbosity: 0 }).promise; } catch (e) {
-    throw new Error(e?.name === 'PasswordException' ? `${file.name} has a password. Save a copy without one first.` : `Couldn't read ${file.name}. The file may be damaged.`);
-  }
-  const pages = [];
-  try {
-    for (let n = 1; n <= doc.numPages; n++) {
-      if (n % 10 === 0) progress(`Reading ${file.name}, page ${n} of ${doc.numPages}`);
-      const page = await doc.getPage(n);
-      let text = '';
-      let last = null;
-      for (const x of (await page.getTextContent()).items) {
-        if (x.str === undefined) continue;
-        const y = x.transform[5];
-        // A larger step down the page is a new paragraph.
-        if (last !== null && text.endsWith('\n') && last - y > (x.height || 10) * 1.8) text += '\n';
-        text += x.str + (x.hasEOL ? '\n' : '');
-        if (x.str.trim()) last = y;
-      }
-      pages.push(text.trim());
-      page.cleanup();
-    }
-  } finally { doc.destroy?.(); }
-  return pages.some(Boolean) ? pages.join('\f') : '';
-}
+import { isPdf, worthReading } from './readable.js';
+import { isOffice, readFile } from './read.js';
 
 const pickFiles = (options) => new Promise((resolve) => {
   const pick = h('input', { type: 'file', multiple: true, hidden: true, ...options, onchange: () => { pick.remove(); resolve([...pick.files]); }, oncancel: () => { pick.remove(); resolve([]); } });
@@ -81,9 +52,7 @@ export function knowledgeBox(p) {
       if (list.some((k) => k.name === f.name) && !(await ask({ title: `Replace ${f.name}?`, text: 'A file with this name is already in the project.', ok: 'Replace' }))) continue;
       const old = list.find((k) => k.name === f.name)?.id;
       try {
-        if (isPdf(f.name)) await put({ name: f.name, kind: 'pdf', files: [{ path: f.name, text: await readPdf(f, say) }] }, old);
-        else if (readable(f.name) && f.size <= MAX_FILE) await put({ name: f.name, kind: 'file', files: [{ path: f.name, text: await f.text() }] }, old);
-        else refused.push(isSecret(f.name) ? `${f.name} looks like it holds passwords or keys, so it was left out.` : f.size > MAX_FILE && readable(f.name) ? `${f.name} is too big.` : `Sapphire can't read ${f.name}. PDF, text, tables and code work.`);
+        await put({ name: f.name, kind: isPdf(f.name) ? 'pdf' : 'file', files: [{ path: f.name, text: (await readFile(f, say)).text }] }, old);
       } catch (e) { refused.push(e.message); }
     }
     if (refused.length) toast(refused.slice(0, 3).join(' '), 7000);
@@ -93,10 +62,10 @@ export function knowledgeBox(p) {
     if (!all.length) return;
     const name = all[0].webkitRelativePath.split('/')[0];
     await work(`Reading ${name}`, async () => {
-      const good = all.map((f) => ({ f, path: f.webkitRelativePath.split('/').slice(1).join('/') })).filter(({ f, path }) => worthReading(path, f.size) || (isPdf(path) && f.size < 6e7)).slice(0, 4000);
-      if (!good.length) throw new Error('No text, code or PDF files in this folder.');
+      const good = all.map((f) => ({ f, path: f.webkitRelativePath.split('/').slice(1).join('/') })).filter(({ f, path }) => worthReading(path, f.size) || ((isPdf(path) || isOffice(path)) && f.size < 6e7)).slice(0, 4000);
+      if (!good.length) throw new Error('Nothing in this folder can be read.');
       const files = [];
-      for (const { f, path } of good) files.push({ path, text: isPdf(path) ? await readPdf(f, say).catch(() => '') : await f.text() });
+      for (const { f, path } of good) files.push({ path, text: isPdf(path) || isOffice(path) ? await readFile(f, say).then((x) => x.text, () => '') : await f.text() });
       await put({ name, kind: 'folder', files }, list.find((k) => k.name === name && k.kind === 'folder')?.id);
     });
   };
@@ -119,10 +88,10 @@ export function knowledgeBox(p) {
   const draw = () => {
     const now = busy.get(p.id);
     box.replaceChildren(h('div.list-head', h('h2', 'Files and notes'), h('button.btn.small', { type: 'button', 'aria-haspopup': 'menu', disabled: Boolean(now), onclick: (e) => menu(e.currentTarget, [
-      { icon: 'file', label: 'PDFs or files', run: async () => addFiles(await pickFiles({})) }, { icon: 'folder', label: 'Folder', run: addFolder }, { icon: 'github', label: 'GitHub repository', run: addRepo }, { icon: 'pen', label: 'Note', run: () => addNote() },
+      { icon: 'file', label: 'Files', run: async () => addFiles(await pickFiles({})) }, { icon: 'folder', label: 'Folder', run: addFolder }, { icon: 'github', label: 'GitHub repository', run: addRepo }, { icon: 'pen', label: 'Note', run: () => addNote() },
     ], { align: 'right' }) }, icon('plus'), 'Add')),
     now ? h('p.reading', spin(), h('span', now)) : '',
-    list.length ? h('div.rows', list.map(row)) : shown && !now ? h('p.hint', 'Add PDFs, code or notes, or drop files here. The AIs get the parts that fit your question, with the name and page.') : '');
+    list.length ? h('div.rows', list.map(row)) : shown && !now ? h('p.hint', 'Add PDFs, documents, code or notes, or drop files here. The AIs get the parts that fit your question, with the name and page.') : '');
   };
   box.ondragover = (e) => { if ([...e.dataTransfer.types].includes('Files')) { e.preventDefault(); box.classList.add('drop'); } };
   box.ondragleave = (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop'); };

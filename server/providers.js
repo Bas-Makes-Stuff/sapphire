@@ -1,4 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { OLLAMA_URL, BUILD, decrypt } from './config.js';
 import { tokens, tokensOf } from './tokens.js';
 import { all, get, run, countUse, prefsOf } from './db.js';
@@ -264,6 +263,7 @@ export async function openrouterUsage(userId) {
 export async function testKey(provider, key) {
   const p = PROVIDERS[provider];
   if (provider === 'anthropic') {
+    const Anthropic = await claudeSdk();
     try { await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 12e3 }).models.list({ limit: 1 }); } catch (e) { throw anthropicProblem(e); }
   } else if (provider === 'openrouter') await getJson(`${p.base}/key`, authHeaders(key));
   else if (provider === 'tavily') await getJson(`${p.base}/usage`, authHeaders(key));
@@ -319,6 +319,9 @@ async function httpProblem(res) {
   return new ProviderError('bad', msg || `The service answered with error ${s}.`);
 }
 
+let Anthropic;
+/** Anthropic's own library is big and only needed with a Claude key, so it loads when that is used for the first time. */
+const claudeSdk = async () => (Anthropic ||= (await import('@anthropic-ai/sdk')).default);
 function anthropicProblem(e) {
   if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) return new ProviderError('auth', 'The API key was not accepted.');
   if (e instanceof Anthropic.RateLimitError) {
@@ -356,6 +359,32 @@ function openrouterBody(userId, x, backups = []) {
 /** Services that only say how many tokens an answer took when asked. The others always do. */
 const COUNTS = ['openai', 'xai', 'kimi', 'deepseek', 'google'];
 
+/** Some open models start with their thinking between <think> tags. Takes the pieces as they come, and tells which is which. */
+export function thinkSplitter() {
+  let mode = 'start'; // then 'think', and then 'text' for the rest
+  let held = '';
+  /** How much at the end of `t` may still become `tag`. */
+  const maybe = (t, tag) => { for (let n = Math.min(t.length, tag.length - 1); n; n--) if (tag.startsWith(t.slice(-n))) return n; return 0; };
+  return function* split(piece, last) {
+    held += piece || '';
+    if (mode === 'start') {
+      const t = held.trimStart();
+      if (t.startsWith('<think>')) { mode = 'think'; held = t.slice(7); } else if (last || (t && !'<think>'.startsWith(t))) mode = 'text'; else return;
+    }
+    if (mode === 'think') {
+      const at = held.indexOf('</think>');
+      const end = at >= 0 ? at : held.length - (last ? 0 : maybe(held, '</think>'));
+      if (end) yield { think: held.slice(0, end) };
+      held = held.slice(end);
+      if (at < 0) return;
+      held = held.slice(8);
+      mode = 'text';
+    }
+    if (held) yield { text: held };
+    held = '';
+  };
+}
+
 async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) {
   let res;
   try {
@@ -369,7 +398,7 @@ async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) 
     throw new ProviderError('down', `Couldn't reach ${PROVIDERS[x.provider].name}.`);
   }
   if (!res.ok) throw await httpProblem(res);
-  let inThink = false;
+  const split = thinkSplitter();
   let served;
   for await (const j of sse(res.body)) {
     if (backups?.length && j.model && !served) yield { served: served = j.model };
@@ -377,25 +406,18 @@ async function* openaiStream(x, key, msgs, effort, signal, { userId, backups }) 
     // Some leave the thinking out of the answer's count, but not out of the total.
     if (u) yield { used: { in: u.prompt_tokens || 0, out: Math.max(u.completion_tokens || 0, (u.total_tokens || 0) - (u.prompt_tokens || 0)) }, cost: x.provider === 'openrouter' && u.cost > 0 ? u.cost : undefined };
     if (j.error) throw new ProviderError(Number(j.error.code) === 429 ? 'limit' : 'down', String(j.error.message || 'The stream broke.').slice(0, 240));
+    if (j.choices?.[0]?.finish_reason === 'length') yield { cut: true };
     const d = j.choices?.[0]?.delta;
     if (!d) { yield {}; continue; }
     const think = d.reasoning_content || d.reasoning || (d.reasoning_details || []).map((r) => r.text || r.summary || '').join('');
     if (think) yield { think };
-    // Some open models write their thinking inline between <think> tags.
-    let t = d.content;
-    while (t) {
-      const tag = inThink ? '</think>' : '<think>';
-      const at = t.indexOf(tag);
-      const part = at < 0 ? t : t.slice(0, at);
-      if (part) yield inThink ? { think: part } : { text: part };
-      if (at < 0) break;
-      inThink = !inThink;
-      t = t.slice(at + tag.length);
-    }
+    if (d.content) yield* split(d.content);
   }
+  yield* split('', true);
 }
 
 async function* claudeStream(x, key, msgs, effort, signal) {
+  await claudeSdk();
   const client = new Anthropic({ apiKey: key, maxRetries: 1 });
   const system = msgs.filter((q) => q.role === 'system').map((q) => q.content).join('\n\n');
   const messages = msgs.filter((q) => q.role !== 'system').map((q) => ({
@@ -421,6 +443,7 @@ async function* claudeStream(x, key, msgs, effort, signal) {
     const u = final.usage;
     yield { used: { in: u.input_tokens + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), out: u.output_tokens } };
     if (final.stop_reason === 'refusal') throw new ProviderError('refused', 'Claude declined this request.');
+    if (final.stop_reason === 'max_tokens') yield { cut: true };
   } catch (e) {
     if (signal.aborted || e instanceof ProviderError) throw e;
     throw anthropicProblem(e);
@@ -437,7 +460,7 @@ function effortFor(x, effort) {
 }
 
 /** Runs one model. onText/onThink get pieces as they arrive. Returns the full text. */
-export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, backups, startMs, patient } = {}) {
+export async function runOne(userId, x, msgs, { effort, signal, onText, onThink, onCost, onUse, onServed, onCut, backups, startMs, patient } = {}) {
   if (isPaid(x) && overLimit(userId)) throw new ProviderError('spent', limitText(userId));
   const idle = new AbortController();
   const wait = x.plan || (patient && isPaid(x)) ? PLAN_IDLE_MS : patient ? 2 * IDLE_MS : IDLE_MS;
@@ -457,6 +480,7 @@ export async function runOne(userId, x, msgs, { effort, signal, onText, onThink,
       timer = setTimeout(() => idle.abort(), wait);
       if (p.used) used = p.used;
       if (p.cost) cost = p.cost;
+      if (p.cut) onCut?.();
       if (p.served) { const by = backups.find((b) => p.served.startsWith(b.model.replace(/:free$/, ''))); if (by) onServed?.(by); }
       if (p.think) { thought += p.think; onThink?.(p.think); }
       if (p.text) { text += p.text; onText?.(p.text); }

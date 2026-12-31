@@ -10,8 +10,9 @@ import { answer, measure, RULES } from './engine.js';
 import { realCites } from './research.js';
 import { applyAnswer, difference, parseFiles, safePath, settle, stripFiles } from './build.js';
 import { smallJob } from './job.js';
-import { filesOf, filesByAge, saveFile, removeFile, versionsOf, versionOf, adopt } from './files.js';
-import { historyOf, messagesOf, compact, uncompact, addUse, useOfProject } from './context.js';
+import { filesOf, filesByAge, filesAt, madeSince, backTo, saveFile, removeFile, versionsOf, versionOf, adopt } from './files.js';
+import { historyOf, messagesOf, compact, uncompact, tidy, tidied, addUse, useOfProject } from './context.js';
+import { okDocs, pickDocs } from './docs.js';
 import * as knowledge from './knowledge.js';
 import * as github from './github.js';
 import { isBlock, progress, swap } from '../public/live.js';
@@ -171,14 +172,14 @@ function projectFor(chat, most) {
   return { name: p.name, instructions: p.instructions, memory: memory.join('\n\n') };
 }
 /** Removes the old pictures in a chat, or only those after one message. */
-const dropPictures = (user, chat, after = 0) => { for (const m of messagesOf(chat.id)) if (m.id > after) for (const p of m.pictures || []) deleteImage(user.id, p.id); };
+const dropPictures = (user, chat, after = 0) => { for (const m of messagesOf(chat.id, true)) if (m.id > after) for (const p of m.pictures || []) deleteImage(user.id, p.id); };
 const titleFrom = (t) => { const s = t.replace(/\s+/g, ' ').trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase()); return (s.length > 52 ? `${s.slice(0, 52).replace(/\s\S*$/, '')}…` : s) || 'New chat'; };
 const okImages = (list) => (Array.isArray(list) ? list : []).slice(0, 4).filter((u) => typeof u === 'string' && u.length < 9e6 && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(u));
 
 /** What goes along with a question in this chat: the messages that fit, the summary of the rest, files, memories, the project and what it knows. */
-function bagFor(user, chat, prefs) {
+function bagFor(user, chat, prefs, { upTo, files } = {}) {
   const full = prefs.usage === 'full';
-  const messages = messagesOf(chat.id);
+  const messages = messagesOf(chat.id).filter((x) => !upTo || x.id <= upTo);
   const past = historyOf(chat, messages, full);
   const mine = past.history.filter((x) => x.role === 'user').map((x) => x.content);
   const now = mine.at(-1) || '';
@@ -192,7 +193,7 @@ function bagFor(user, chat, prefs) {
   return {
     messages, past, ctx: {
       mode: chat.mode, prefs, name: user.name, history: past.history, summary: chat.summary, project: projectFor(chat, full ? 6000 : 2500), sources: [], earlier,
-      files: chat.mode === 'build' ? filesOf(chat.id) : filesByAge(chat.id),
+      files: files || (chat.mode === 'build' ? filesOf(chat.id) : filesByAge(chat.id)), docs: pickDocs(messages, look, full ? 120000 : 24000),
       memories: prefs.memory !== false && !chat.temporary ? memory.list(user.id) : [],
       knowledge: names.length ? { names, passages: now && !smallJob(now) ? knowledge.find(chat.project_id, look, full ? 16000 : 6000) : [] } : null,
     },
@@ -248,33 +249,54 @@ async function openOnce(files, origin, signal, store) {
 /** The part of the app the user pointed at. */
 const pointOf = (p) => (p && typeof p.at === 'string' && typeof p.html === 'string' ? { at: p.at.slice(0, 300), text: String(p.text || '').slice(0, 60), html: p.html.slice(0, 700) } : undefined);
 
-async function streamAnswer(user, body, res) {
+const nothingSaid = (images, docs) => (docs.length ? `What is in ${docs.length === 1 ? 'this file' : 'these files'}?` : images.length === 1 ? 'Look at this picture.' : 'Look at these pictures.');
+
+/** `job` tells the page when an answer that was stopped is saved. */
+async function streamAnswer(user, body, res, job) {
   const prefs = JSON.parse(user.prefs || '{}');
   const text = String(body.text || '').trim();
   const images = okImages(body.images);
   let chat = body.chatId ? chatOf(user, body.chatId) : null;
   const mode = chat ? chat.mode : MODES.includes(body.mode) ? body.mode : 'chat';
-  if (!body.redo && !text && !images.length) throw new HttpError(400, 'Type a message first.');
+  const edit = body.edit ? get("SELECT id, created, content, meta FROM messages WHERE id=? AND chat_id=? AND role='user'", Number(body.edit), chat?.id ?? 0) : null;
+  if (body.edit && !edit) throw new HttpError(404, 'That message is gone.');
+  const docs = okDocs(body.docs, edit && JSON.parse(edit.meta).docs);
+  if (!body.redo && !text && !images.length && !docs.length) throw new HttpError(400, 'Type a message first.');
   if (text.length > 200000) throw new HttpError(400, 'That message is too long.');
   const now = Date.now();
+  let redo; // the question that is answered again
+  let asked; // the number of the message
   if (body.redo) {
     if (!chat) throw new HttpError(400, 'Nothing to redo.');
-    const last = get("SELECT id FROM messages WHERE chat_id=? AND role='user' ORDER BY id DESC LIMIT 1", chat.id);
-    if (!last) throw new HttpError(400, 'Nothing to redo.');
-    dropPictures(user, chat, last.id);
-    run('DELETE FROM messages WHERE chat_id=? AND id>?', chat.id, last.id);
+    redo = get("SELECT id, created FROM messages WHERE chat_id=? AND role='user' ORDER BY id DESC LIMIT 1", chat.id);
+    if (!redo) throw new HttpError(400, 'Nothing to redo.');
+    // The answer there is stays until the new one is, and the AIs get the files as they were when the question was asked.
+    if (madeSince(chat.id, redo.created)) redo.files = filesAt(chat.id, redo.created);
   } else {
     if (!chat) {
       const temporary = body.temporary === true;
       const project = body.projectId && !temporary ? projectOf(user, body.projectId).id : null;
-      const r = run('INSERT INTO chats(user_id,title,mode,created,updated,project_id,temporary) VALUES(?,?,?,?,?,?,?)', user.id, titleFrom(text || 'Picture'), mode, now, now, project, temporary ? 1 : 0);
+      const r = run('INSERT INTO chats(user_id,title,mode,created,updated,project_id,temporary) VALUES(?,?,?,?,?,?,?)', user.id, titleFrom(text || docs[0]?.name || 'Picture'), mode, now, now, project, temporary ? 1 : 0);
       chat = chatOf(user, r.lastInsertRowid);
     }
-    run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || 'Look at this picture.', JSON.stringify({ ...(images.length ? { images } : {}), point: mode === 'build' ? pointOf(body.point) : undefined }), now);
+    if (edit) {
+      // The changed message takes the place of the old one and of everything after it.
+      transaction(() => {
+        dropPictures(user, chat, edit.id - 1);
+        if (madeSince(chat.id, edit.created)) backTo(chat.id, edit.created);
+        run('DELETE FROM messages WHERE chat_id=? AND id>=?', chat.id, edit.id);
+        if (chat.summary_to >= edit.id) uncompact(chat.id);
+        if (chat.title === titleFrom(edit.content)) run('UPDATE chats SET title=? WHERE id=?', titleFrom(text || edit.content), chat.id);
+      });
+      desktop.apps?.changed(chat.id);
+      chat = chatOf(user, chat.id);
+    }
+    asked = Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'user', text || nothingSaid(images, docs), JSON.stringify({ ...(images.length ? { images } : {}), ...(docs.length ? { docs } : {}), point: mode === 'build' ? pointOf(body.point) : undefined }), now).lastInsertRowid);
   }
 
   const tell = eventsTo(res);
   const signal = untilClosed(res);
+  ending.set(chat.id, { signal, done: new Promise((r) => { job.over = () => { ending.delete(chat.id); r(); }; }) });
   const spentBefore = spending(user.id);
   const saved = { text: '', think: '', panel: [], sources: [], model: null, stage: null, cost: 0, in: 0, out: 0 };
   const emit = (type, data) => {
@@ -285,6 +307,7 @@ async function streamAnswer(user, body, res) {
     else if (type === 'whole') saved.text = data;
     else if (type === 'check') saved.check = data;
     else if (type === 'questions') saved.questions = data;
+    else if (type === 'cut') saved.cut = data;
     else if (type === 'think') saved.think += data;
     else if (type === 'sources') saved.sources = data;
     else if (type === 'model') { saved.model = data; }
@@ -295,11 +318,12 @@ async function streamAnswer(user, body, res) {
     else if (type === 'stage' && data.id === 'research') saved.stage = data;
     tell(type, data);
   };
-  emit('chat', { id: chat.id, title: chat.title, mode: chat.mode, project_id: chat.project_id, temporary: chat.temporary });
+  emit('chat', { asked, id: chat.id, title: chat.title, mode: chat.mode, project_id: chat.project_id, temporary: chat.temporary });
 
   // A temporary chat neither reads from memory nor writes to it.
   const remembers = prefs.memory !== false && !chat.temporary;
   if (remembers) await settled(chat.id, 1500);
+  if (tidied(chat.id)) { await Promise.race([tidied(chat.id), new Promise((r) => { setTimeout(r, 2500).unref(); })]); chat = get('SELECT * FROM chats WHERE id=?', chat.id) || chat; }
 
   // A project that belongs to a repository gets its newest code first.
   const project = chat.project_id ? projectOf(user, chat.project_id) : null;
@@ -307,7 +331,7 @@ async function streamAnswer(user, body, res) {
     const stage = (label, done) => emit('stage', { id: 'github', label, done });
     try { if (await github.refresh(user.id, project, { signal, onRead: () => stage(`Reading the newest code of ${project.repo}`) })) stage(`Read the newest code of ${project.repo}`, true); } catch { stage('', true); /* then the copy from last time will do */ }
   }
-  const { messages, past, ctx } = bagFor(user, chat, prefs);
+  const { messages, past, ctx } = bagFor(user, chat, prefs, { upTo: redo?.id, files: redo?.files });
   if (project?.repo && text && mode !== 'research') ctx.github = await github.forQuestion(user.id, project, text, ctx.knowledge?.passages || [], { full: prefs.usage === 'full', signal }).catch(() => null);
 
   const started = Date.now();
@@ -336,8 +360,12 @@ async function streamAnswer(user, body, res) {
   const warning = limitNote(spentBefore, spending(user.id));
   if (warning) notes = [...notes, warning];
   addUse(chat.id, saved);
+  const before = redo && all("SELECT id, content FROM messages WHERE chat_id=? AND id>? AND role='assistant'", chat.id, redo.id);
+  // Nothing new came out of it, so the answer that was there stays.
+  if (before?.some((x) => x.content) && !saved.text) {
+    if (!signal.aborted) emit('done', { back: before.at(-1).id, error, need });
   // The chat may have been deleted while the answer was being written.
-  if (get('SELECT id FROM chats WHERE id=?', chat.id) && (saved.text || !signal.aborted)) {
+  } else if (get('SELECT id FROM chats WHERE id=?', chat.id) && (saved.text || !signal.aborted)) {
     if (mode !== 'build' && !signal.aborted) saved.text = adopt(saved.text, ctx.files);
     saved.text = progress(saved.text); // ticks the steps the AI finished
     let { files, deletes } = parseFiles(saved.text);
@@ -349,22 +377,26 @@ async function streamAnswer(user, body, res) {
     }
     const meta = {
       model: saved.model?.name, think: saved.think || undefined, sources: saved.sources.length ? saved.sources : undefined,
-      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, paid: saved.paid, check: saved.check, questions: saved.questions, error, need, offer,
+      panel: saved.panel.length ? saved.panel : undefined, queries: saved.stage?.queries, notes: notes.length ? notes : undefined, cost: saved.cost || undefined, paid: saved.paid, check: saved.check, questions: saved.questions, cut: saved.cut, error, need, offer,
       stopped: signal.aborted || undefined, ms: Date.now() - started, files: files.length ? files.map((f) => f.path) : undefined,
       tokens: saved.in ? { in: saved.in, out: saved.out } : undefined, passages: ctx.knowledge?.passages.length ? ctx.knowledge.passages.map(({ id, file, place }) => ({ id, file, place })) : undefined,
     };
     const id = transaction(() => {
+      for (const x of before || []) if (x.content) run("UPDATE messages SET role='old' WHERE id=?", x.id); else run('DELETE FROM messages WHERE id=?', x.id);
+      if (redo?.files) backTo(chat.id, redo.created, files.map((f) => f.path));
       if (files.length) meta.versions = Object.fromEntries(files.map((f) => [f.path, saveFile(chat.id, f.path, f.content, saved.model?.name || 'AI')]));
       for (const p of deletes) removeFile(chat.id, p, saved.model?.name || 'AI');
       run('UPDATE chats SET updated=? WHERE id=?', Date.now(), chat.id);
       return Number(run('INSERT INTO messages(chat_id,role,content,meta,created) VALUES(?,?,?,?,?)', chat.id, 'assistant', saved.text, JSON.stringify({ ...meta, read: saved.read }), Date.now()).lastInsertRowid);
     });
-    if (files.length || deletes.length) desktop.apps?.changed(chat.id);
+    if (files.length || deletes.length || redo?.files) desktop.apps?.changed(chat.id);
+    if (!signal.aborted && !error) tidy({ user, prefs, chatId: chat.id, model });
+    if (!signal.aborted && (mode !== 'chat' || meta.ms > 25e3)) desktop.notify?.({ chat: chat.id, title: chat.title, text: error ? 'It ran into a problem.' : meta.questions ? 'There is a question for you.' : mode === 'research' ? 'Your report is ready.' : mode === 'build' ? 'Your app is ready.' : 'Your answer is ready.' });
     if (remembers && !body.redo && text && !signal.aborted) {
       learning.set(id, { chat: chat.id, done: learn({ userId: user.id, message: text, source: saved.model?.name || null, models: () => (error ? [] : forSmallJobs(user.id, saved.model?.id)) }).catch((e) => { console.error(e); return []; }) });
       setTimeout(() => learning.delete(id), 12e4).unref();
     }
-    emit('done', { id, content: saved.text, ...meta });
+    emit('done', { id, content: saved.text, ...meta, turns: before?.length ? turnsOf(messagesOf(chat.id, true)).get(id) : undefined });
   }
   res.end();
 }
@@ -385,6 +417,7 @@ const fromApp = (req) => isKey(/(?:^|;\s*)sapphire_key=([\w-]+)/.exec(req.header
 const theUser = () => get('SELECT * FROM users ORDER BY id LIMIT 1');
 const publicUser = (u) => u && { name: u.name, prefs: JSON.parse(u.prefs) };
 
+const ending = new Map(); // chat -> the answer being written there
 let writing = 0; // answers being written right now
 let desktop = {}; // what the app around this server can do: the shortcut for Quick ask, trying out apps from Build, and windows for them
 
@@ -404,16 +437,37 @@ async function takePicture(chat, origin) {
   previews.set(token, { chatId: null, files: new Map(filesOf(chat.id).map((f) => [f.path, f.content])) });
   try { return await desktop.tester.picture(`${origin}/preview/${token}/index.html`); } finally { previews.delete(token); }
 }
-/** Puts all files back to how they were after one answer. Newer versions stay, so this can be undone too. */
+/** The answers to one question that was asked more than once, by each of them, oldest first. */
+function turnsOf(messages) {
+  const out = new Map();
+  let group = [];
+  for (const m of messages) if (m.role === 'user') group = []; else { group.push(m.id); if (group.length > 1) for (const id of group) out.set(id, group); }
+  return out;
+}
+/** A message as the page gets it: without the words of its sources and files. */
+const lean = ({ read: _, docs, ...x }) => ({ ...x, ...(docs ? { docs: docs.map((d) => ({ name: d.name, size: d.text.length })) } : {}) });
+/** Shows another answer to the same question. The files go back to how they were after that one. */
+function showTurn(chat, m, id) {
+  const every = messagesOf(chat.id, true);
+  const turns = turnsOf(every).get(m.id);
+  const other = turns?.includes(id) && every.find((x) => x.id === id);
+  if (!other) throw new HttpError(404, 'That answer is gone.');
+  const last = every.findLast((x) => x.role !== 'old').id === m.id;
+  if (!last && chat.mode === 'build') throw new HttpError(409, 'The app was changed after this answer.');
+  transaction(() => {
+    run("UPDATE messages SET role='old' WHERE id=?", m.id);
+    run("UPDATE messages SET role='assistant' WHERE id=?", id);
+    if (last && madeSince(chat.id, every.findLast((x) => x.role === 'user').created)) backTo(chat.id, other.created);
+  });
+  desktop.apps?.changed(chat.id);
+  return { message: { ...lean(other), role: 'assistant', turns }, files: filesOf(chat.id) };
+}
+/** Puts all files back to how they were after one answer. */
 function goBack(chat, messageId) {
   const m = get("SELECT id, created FROM messages WHERE id=? AND chat_id=? AND role='assistant'", Number(messageId), chat.id);
   if (!m) throw new HttpError(404, 'That answer is gone.');
   transaction(() => {
-    for (const { path: p, first } of all('SELECT path, min(n) AS first FROM versions WHERE chat_id=? GROUP BY path', chat.id)) {
-      const then = get('SELECT content FROM versions WHERE chat_id=? AND path=? AND created<=? ORDER BY n DESC LIMIT 1', chat.id, p, m.created);
-      if (then && then.content !== null) saveFile(chat.id, p, then.content, 'you');
-      else if (then || first === 1) removeFile(chat.id, p, 'you'); // it did not exist yet
-    }
+    backTo(chat.id, m.created);
   });
   return filesOf(chat.id);
 }
@@ -505,8 +559,8 @@ async function api(req, res, url, origin) {
     const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
     const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
     return send(res, 200, q
-      ? all(`SELECT id,title,mode,pinned,updated,project_id FROM chats c WHERE user_id=? AND temporary=0 AND (title LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.content LIKE ? ESCAPE '\\')) ORDER BY pinned DESC, updated DESC LIMIT 200`, user.id, like, like)
-      : all('SELECT id,title,mode,pinned,updated,project_id FROM chats WHERE user_id=? AND temporary=0 ORDER BY pinned DESC, updated DESC LIMIT 500', user.id));
+      ? all(`SELECT id,title,mode,pinned,updated,project_id FROM chats c WHERE user_id=? AND temporary=0 AND (title LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM messages m WHERE m.chat_id=c.id AND m.role<>'old' AND m.content LIKE ? ESCAPE '\\')) ORDER BY pinned DESC, updated DESC LIMIT 200`, user.id, like, like)
+      : all('SELECT id,title,mode,pinned,updated,project_id FROM chats WHERE user_id=? AND temporary=0 ORDER BY pinned DESC, updated DESC LIMIT 20000', user.id));
   }
   if (a === 'memory') {
     const id = Number(b);
@@ -603,7 +657,14 @@ async function api(req, res, url, origin) {
         return send(res, 200, out);
       }
     }
-    if (M === 'GET' && !c) return send(res, 200, { ...chat, messages: messagesOf(chat.id).map(({ read: _, ...x }) => x), files: filesOf(chat.id), kept: Object.keys(apps.dataOf(chat.id)).length > 0, windowed: Boolean(desktop.apps?.isOpen(chat.id)) });
+    if (M === 'GET' && !c) {
+      // An answer that was just stopped is saved first.
+      const end = ending.get(chat.id);
+      if (end?.signal.aborted) await Promise.race([end.done, new Promise((r) => { setTimeout(r, 4000).unref(); })]);
+      const every = messagesOf(chat.id, true);
+      const turns = turnsOf(every);
+      return send(res, 200, { ...chatOf(user, b), messages: every.filter((x) => x.role !== 'old').map((x) => ({ ...lean(x), turns: turns.get(x.id) })), files: filesOf(chat.id), kept: Object.keys(apps.dataOf(chat.id)).length > 0, windowed: Boolean(desktop.apps?.isOpen(chat.id)) });
+    }
     if (M === 'GET' && c === 'sources') {
       const m = messagesOf(chat.id).find((x) => x.id === Number(d));
       const n = Number(url.searchParams.get('n')) - 1;
@@ -619,9 +680,10 @@ async function api(req, res, url, origin) {
       return send(res, 200, { url: previewAt(chat, file, version) });
     }
     if (M === 'PATCH' && c === 'messages') {
-      const { from, to, nth, keep } = await json();
+      const { from, to, nth, keep, show } = await json();
       const m = get("SELECT id, content, meta FROM messages WHERE id=? AND chat_id=? AND role='assistant'", Number(d), chat.id);
       if (!m) throw new HttpError(404, 'That answer is gone.');
+      if (show !== undefined) return send(res, 200, showTurn(chat, m, Number(show)));
       if (keep !== undefined) return send(res, 200, keepAnswer(chat, m, keep));
       const next = isBlock(from) && isBlock(to) ? swap(m.content, from, to, Number(nth) || 0) : null;
       if (next === null) throw new HttpError(409, 'That was changed in the meantime.');
@@ -643,14 +705,15 @@ async function api(req, res, url, origin) {
       const { past, ctx } = bagFor(user, chat, JSON.parse(user.prefs || '{}'));
       return send(res, 200, {
         parts: ctx.history.length ? measure(ctx) : null, size: past.size, room: past.room, dropped: past.dropped, can: past.can, summary: chat.summary, summary_to: chat.summary_to,
-        sent: chat.tokens_in, got: chat.tokens_out, cost: chat.cost, project: chat.project_id ? useOfProject(chat.project_id) : null,
+        sent: chat.tokens_in, got: chat.tokens_out, cost: chat.cost, tidying: Boolean(tidied(chat.id)), project: chat.project_id ? useOfProject(chat.project_id) : null,
       });
     }
     if (M === 'POST' && c === 'compact') {
       const { model } = await json();
       return send(res, 200, await compact({ user, prefs: JSON.parse(user.prefs || '{}'), chat, messages: messagesOf(chat.id), model: String(model || 'fusion'), signal: untilClosed(res) }));
     }
-    if (M === 'DELETE' && c === 'compact') { uncompact(chat.id); return send(res, 200, {}); }
+    if (M === 'GET' && c === 'compact') { await tidied(chat.id); const now = chatOf(user, b); return send(res, 200, { summary: now.summary, summary_to: now.summary_to }); }
+    if (M === 'DELETE' && c === 'compact') { uncompact(chat.id, true); return send(res, 200, {}); }
     if (M === 'PATCH') {
       const p = await json();
       if (typeof p.title === 'string' && p.title.trim()) run('UPDATE chats SET title=? WHERE id=?', p.title.trim().slice(0, 120), chat.id);
@@ -667,8 +730,9 @@ async function api(req, res, url, origin) {
   }
   if (route === 'POST ask') {
     const body = await json();
+    const job = {};
     writing++;
-    try { return await streamAnswer(user, body, res); } finally { writing--; }
+    try { return await streamAnswer(user, body, res, job); } finally { writing--; job.over?.(); }
   }
 
   if (route === 'POST transcribe') {
@@ -720,8 +784,8 @@ async function handle(req, res) {
 
 /** Starts the app's private server on this computer only. `open` is the address that lets the app's window in.
     The installed app passes `install`, which turns on updates. */
-export function start(port = 0, { install, quick, tester, apps: windows } = {}) {
-  desktop = { quick, tester, apps: windows };
+export function start(port = 0, { install, quick, tester, apps: windows, notify } = {}) {
+  desktop = { quick, tester, apps: windows, notify };
   quick?.set(Boolean(theUser()) && JSON.parse(theUser().prefs).quick !== false);
   if (install) updates.startUpdates({ install, auto: () => JSON.parse(theUser()?.prefs || '{}').updates !== false });
   const server = http.createServer((req, res) => {

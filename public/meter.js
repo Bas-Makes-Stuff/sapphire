@@ -1,6 +1,6 @@
 /* How much of a chat still goes along with a question, how much it took so far, and making it smaller. */
 import { h, icon, call, about, toast, pop, closePop, spin } from './ui.js';
-import { S, openChat, dockNote, drawTop } from './app.js';
+import { S, openChat, dockNote, drawThread, drawTop } from './app.js';
 import { openSettings } from './settings.js';
 import { markdown } from './md.js';
 
@@ -12,7 +12,15 @@ let working = null;
 export async function loadContext() {
   const c = S.chat;
   if (S.view !== 'chat' || c.id == null) return;
-  try { const r = await call('GET', `chats/${c.id}/context`); if (S.chat === c) { S.ctx = { id: c.id, ...r }; drawTop(); dockNote(); } } catch { /* the meter is not worth an error */ }
+  try { const r = await call('GET', `chats/${c.id}/context`); if (S.chat === c) { S.ctx = { id: c.id, ...r }; drawTop(); dockNote(); if (r.tidying) waitTidy(c); } } catch { /* the meter is not worth an error */ }
+}
+
+/** The start of the chat is being summed up in the background. Shows where that ends once it is there. */
+async function waitTidy(c) {
+  const r = await call('GET', `chats/${c.id}/compact`).catch(() => null);
+  if (!r || S.chat !== c || S.live.has(c.id)) return;
+  if (r.summary_to !== c.summary_to) { Object.assign(c, r); drawThread(); }
+  loadContext();
 }
 
 /** The ring at the top right. */
@@ -24,7 +32,7 @@ export function meterButton() {
   return h(`button.meter${c.dropped ? '.over' : full > 0.8 ? '.near' : ''}`, { type: 'button', title: label, 'aria-label': label, 'aria-haspopup': 'dialog', onclick: (e) => pop(e.currentTarget, details(c), { align: 'right' }) }, h('i', { style: `--part:${full}` }), h('span', `${Math.round(full * 100)}%`));
 }
 
-const NAMES = { rules: 'Rules every AI gets', messages: 'Messages', summary: 'Summary of the start', files: 'Files in this chat', knowledge: 'From the project files', project: 'Project instructions and chats', memory: 'Memory and preferences' };
+const NAMES = { rules: 'Rules every AI gets', messages: 'Messages', summary: 'Summary of the start', files: 'Files in this chat', docs: 'Files you added', knowledge: 'From the project files', project: 'Project instructions and chats', memory: 'Memory and preferences' };
 function details(c) {
   const total = Object.values(c.parts).reduce((a, b) => a + b, 0);
   const rows = Object.entries(NAMES).filter(([k]) => c.parts[k] > 0).sort((a, b) => c.parts[b[0]] - c.parts[a[0]]);
@@ -36,7 +44,7 @@ function details(c) {
     h('dl', h('div.sum', h('dt', 'One question to one AI'), h('dd', `about ${short(total)}`)), rows.map(([k, label]) => h('div', h('dt', label), h('dd', short(c.parts[k]))))),
     h('dl', h('div', h('dt', 'This chat so far'), h('dd', spent(c))), c.project ? h('div', h('dt', `This project, ${c.project.chats} ${c.project.chats === 1 ? 'chat' : 'chats'}`), h('dd', spent(c.project))) : null),
     c.can ? h('button.btn.small.main', { type: 'button', disabled: Boolean(working) || S.live.has(c.id), onclick: () => { closePop(); compactNow(); } }, 'Compact earlier messages') : null,
-    h('p.hint', c.can ? 'An AI sums up the start of the chat, and from then on only the summary goes along. You keep every message.' : 'Once this chat is longer, you can compact its start into a short summary here.'),
+    h('p.hint', c.can ? 'An AI sums up the start of the chat, and from then on only the summary goes along. You keep every message.' : 'When this chat gets long, a free AI sums up its start, so nothing is forgotten.'),
     h('p.hint', 'All counts are estimates.', saver ? [' ', h('button.link', { type: 'button', onclick: () => { closePop(); openSettings('models'); } }, 'Set Usage to Full'), ' for four times the room.'] : null));
 }
 
@@ -44,7 +52,7 @@ function details(c) {
 export function roomNote() {
   if (working !== null && working === S.chat?.id) return h('p.room-note', spin(), 'Summing up the start of this chat');
   const c = now();
-  if (!c?.dropped || !c.can || S.live.has(S.chat.id)) return null;
+  if (!c?.dropped || !c.can || c.tidying || S.live.has(S.chat.id)) return null;
   return h('p.room-note', icon('gauge'), h('span', "The start of this chat no longer fits, so the AIs don't see it."), h('button.btn.small', { type: 'button', onclick: compactNow }, 'Compact'));
 }
 

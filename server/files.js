@@ -24,6 +24,20 @@ export function saveFile(chatId, path, content, by) {
 export function removeFile(chatId, path, by) {
   if (run('DELETE FROM files WHERE chat_id=? AND path=?', chatId, path).changes) addVersion(chatId, path, null, by);
 }
+/** Did an AI change files after this moment? */
+export const madeSince = (chatId, time) => Boolean(get("SELECT 1 FROM versions WHERE chat_id=? AND created>? AND made_by<>'you' LIMIT 1", chatId, time));
+/** The files as they were at a moment, last changed first. */
+export const filesAt = (chatId, time) => all(`SELECT v.path, v.content FROM versions v JOIN (SELECT path, max(n) AS n FROM versions WHERE chat_id=? AND created<=? GROUP BY path) l ON l.path=v.path AND l.n=v.n
+  WHERE v.chat_id=? AND v.content IS NOT NULL ORDER BY v.created DESC, v.path`, chatId, time, chatId);
+/** Puts the files back to how they were at a moment, except those in `skip`. Newer versions stay, so this can be undone too. */
+export function backTo(chatId, time, skip = []) {
+  const then = new Map(filesAt(chatId, time).map((f) => [f.path, f.content]));
+  for (const { path, first } of all('SELECT path, min(n) AS first FROM versions WHERE chat_id=? GROUP BY path', chatId)) {
+    if (skip.includes(path)) continue;
+    // A file whose oldest versions were cleared away stays as it is.
+    if (then.has(path)) saveFile(chatId, path, then.get(path), 'you'); else if (first === 1 || get('SELECT 1 FROM versions WHERE chat_id=? AND path=? AND created<=?', chatId, path, time)) removeFile(chatId, path, 'you');
+  }
+}
 export const versionsOf = (chatId, path) => all('SELECT n, content, made_by AS by, created FROM versions WHERE chat_id=? AND path=? ORDER BY n', chatId, path).map((v) => ({ ...v, gone: v.content === null, content: v.content ?? '' }));
 export const versionOf = (chatId, path, n) => get('SELECT content FROM versions WHERE chat_id=? AND path=? AND n=?', chatId, path, n)?.content;
 
